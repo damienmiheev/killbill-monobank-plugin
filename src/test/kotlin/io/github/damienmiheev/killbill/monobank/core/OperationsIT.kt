@@ -361,6 +361,22 @@ class OperationsIT : ServiceHarness() {
     }
 
     @Test
+    fun `a test-mode interval of 2 s is judged stalled no sooner than production's 30 s`() {
+        val health =
+            io.github.damienmiheev.killbill.monobank.health.MonobankHealthcheck(
+                dataSource,
+                TenantSettingsProvider(readRaw = { null }, boundAlias = { null }, env = { null }),
+                metrics,
+                Duration.ofSeconds(2),
+            ) { clock }
+        reconcile.runOnce()
+        clock = clock.plus(Duration.ofSeconds(149)) // 90 s (three of 30 s) and a minute
+        assertThat(health.getHealthStatus(null, null).isHealthy).isTrue()
+        clock = clock.plus(Duration.ofSeconds(2))
+        assertThat(health.getHealthStatus(null, null).details["reconcile"]).isEqualTo("stalled")
+    }
+
+    @Test
     fun `the plugin is unhealthy only when the reconcile job has stopped running`() {
         val health =
             io.github.damienmiheev.killbill.monobank.health.MonobankHealthcheck(

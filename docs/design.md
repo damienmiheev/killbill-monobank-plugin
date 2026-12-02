@@ -329,7 +329,7 @@ An application that receives monobank's webhook and forwards it here may want to
 
 ### `GET /healthcheck`
 
-The database is reachable, the tables are present and the reconcile job has run within three intervals. With a tenant it also reports whether the config is valid. Counters, the last monobank call and the last verified webhook (from memory) and the config's errors are shown only to authenticated Kill Bill callers; Kill Bill's own `/1.0/healthcheck` gets none of them. It never calls monobank per probe and never returns secrets or customer data.
+The database is reachable, the tables are present and the reconcile job has run within three intervals (at least 90 s) and a minute. With a tenant it also reports whether the config is valid. Counters, the last monobank call and the last verified webhook (from memory) and the config's errors are shown only to authenticated Kill Bill callers; Kill Bill's own `/1.0/healthcheck` gets none of them. It never calls monobank per probe and never returns secrets or customer data.
 
 **The plugin's Kill Bill user.** Settling a PENDING transaction needs a Shiro subject with `payment:transition`, and webhooks and the reconcile job arrive without one. The plugin logs in as a **dedicated Kill Bill user whose role has only `payment:transition`**, given in system config, never `admin`. It logs out in `finally` on every thread. Without this user the plugin refuses to start. (See A6 for possibly dropping it.)
 

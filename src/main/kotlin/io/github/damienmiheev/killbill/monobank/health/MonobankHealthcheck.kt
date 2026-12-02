@@ -86,15 +86,21 @@ class MonobankHealthcheck(
         return Healthcheck.HealthStatus(healthy, details)
     }
 
-    /** No reconcile run for three intervals (plus a minute) since the plugin started or the last run. */
+    /**
+     * No reconcile run for three intervals (plus a minute) since the plugin started or the last run; never less than
+     * three of production's shortest interval (30 s), so a test-mode interval of 2 s doesn't call a job stalled while
+     * one item waits on a few slow monobank calls.
+     */
     private fun reconcileStalled(): Boolean {
         val interval = reconcileInterval ?: return false
         val last = metrics?.lastReconcileRun?.get() ?: startedAt
-        return last.plus(interval.multipliedBy(STALL_INTERVALS)).plus(STALL_MARGIN).isBefore(now())
+        val window = maxOf(interval.multipliedBy(STALL_INTERVALS), MIN_STALL_WINDOW)
+        return last.plus(window).plus(STALL_MARGIN).isBefore(now())
     }
 
     private companion object {
         const val STALL_INTERVALS = 3L
+        val MIN_STALL_WINDOW: Duration = Duration.ofSeconds(90)
         val STALL_MARGIN: Duration = Duration.ofMinutes(1)
         val LOG = LoggerFactory.getLogger(MonobankHealthcheck::class.java)
     }
