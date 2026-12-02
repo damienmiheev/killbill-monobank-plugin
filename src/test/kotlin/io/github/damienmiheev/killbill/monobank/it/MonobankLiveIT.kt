@@ -567,7 +567,7 @@ class MonobankLiveIT {
         val HOSTED_SAVING = mapOf("hosted" to "true", "saveCard" to "true")
         val WAIT: java.time.Duration = java.time.Duration.ofMinutes(3)
 
-        /** A charge whose answer was lost: the reconcile's second statement lookup, 15 minutes after it, and a margin. */
+        /** A lost charge: the reconcile's second statement lookup (15 minutes after the attempt) and a margin. */
         val UNKNOWN_WAIT: java.time.Duration = java.time.Duration.ofMinutes(17)
     }
 }
