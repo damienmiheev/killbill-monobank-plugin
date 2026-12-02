@@ -414,18 +414,36 @@ class MonobankLiveIT {
                 .asText()
 
         // the saved card is the account's default method, so Kill Bill's auto-pay charges the new invoice itself, in
-        // the background: wait until its payment is listed and its transaction is past UNKNOWN (the plugin answered)
-        fun ready(found: JsonNode): Boolean {
+        // the background: wait until its payment is listed and its transaction is past UNKNOWN (the plugin answered).
+        // When monobank's answer to the charge is lost (a network error, seen live on 2026-12-02), the plugin keeps it
+        // UNKNOWN and its reconcile finds the charge in monobank's statement once the row is 2 minutes old (every 30 s
+        // here, the statement at most once a minute): the wait goes on through that.
+        fun status(found: JsonNode): String? {
             val first = found.path(0)
             val txs = first.path("transactions")
-            return first.path("paymentId").asText().isNotEmpty() &&
-                txs.size() > 0 &&
-                txs.last().path("status").asText() != "UNKNOWN"
+            return if (first.path("paymentId").asText().isEmpty() || txs.size() == 0) {
+                null
+            } else {
+                txs.last().path("status").asText()
+            }
         }
         val deadline = System.nanoTime() + WAIT.toNanos()
+        var unknownSince: Long? = null
         var payments = stack.get("/1.0/kb/invoices/$kbInvoice/payments", tenant).json()
-        while (!ready(payments)) {
-            check(System.nanoTime() < deadline) { "Kill Bill never charged invoice $kbInvoice: $payments" }
+        while (status(payments).let { it == null || it == "UNKNOWN" }) {
+            if (status(payments) == "UNKNOWN" && unknownSince == null) {
+                unknownSince = System.nanoTime()
+                report("invoice charge answer lost", "UNKNOWN, waiting for the plugin's reconcile")
+            }
+            val until = unknownSince?.let { it + UNKNOWN_WAIT.toNanos() } ?: deadline
+            check(System.nanoTime() < until) {
+                if (unknownSince == null) {
+                    "Kill Bill never charged invoice $kbInvoice: $payments"
+                } else {
+                    "the plugin's reconcile did not settle the lost charge of invoice $kbInvoice in $UNKNOWN_WAIT " +
+                        "(monobank's statement doesn't show it): $payments"
+                }
+            }
             Thread.sleep(2_000)
             payments = stack.get("/1.0/kb/invoices/$kbInvoice/payments", tenant).json()
         }
@@ -547,5 +565,8 @@ class MonobankLiveIT {
         val HOSTED = mapOf("hosted" to "true")
         val HOSTED_SAVING = mapOf("hosted" to "true", "saveCard" to "true")
         val WAIT: java.time.Duration = java.time.Duration.ofMinutes(3)
+
+        /** A charge whose answer was lost: its row's 2 minutes, the 30 s reconcile, the statement's minute; twice. */
+        val UNKNOWN_WAIT: java.time.Duration = java.time.Duration.ofMinutes(7)
     }
 }
