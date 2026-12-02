@@ -39,6 +39,12 @@ class LivePayerIT {
             ex.sendResponseHeaders(200, body.size.toLong())
             ex.responseBody.use { it.write(body) }
         }
+        server.createContext("/pay-closing") { ex ->
+            val body = PAGE.replace("<body>", "<body>$CLOSING_NOTICE").toByteArray()
+            ex.responseHeaders.add("Content-Type", "text/html; charset=utf-8")
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+        }
         server.createContext("/submit") { ex ->
             val form =
                 String(ex.requestBody.readAllBytes()).split('&').associate {
@@ -106,6 +112,17 @@ class LivePayerIT {
         assertThat(declined).isEmpty()
     }
 
+    @Test
+    fun `a dialog that closes by itself while being clicked doesn't stop the payment`() {
+        // monobank's notice can stop taking clicks as it closes (seen live on 2026-12-02: the button visible, then
+        // aria-hidden): a click on it must give up quickly and the payer go on, not wait out Playwright's 30 s.
+        confirmed.clear()
+        LivePayer(LivePayer.TestCard("4242424242424242", "12/30", "123"), Path.of("target", "live-payer-it")).use {
+            it.pay("http://127.0.0.1:${server.address.port}/pay-closing", "closing") { confirmed.isNotEmpty() }
+        }
+        assertThat(confirmed).hasSize(1)
+    }
+
     private companion object {
         /** Like monobank's test 3-D Secure page: Confirm, Decline and an error button. */
         val TDS_PAGE =
@@ -115,6 +132,13 @@ class LivePayerIT {
             <button onclick="fetch('/decoy')">Error</button>
             <button onclick="location.href='/confirm'">Confirm</button>
             </body></html>
+            """.trimIndent()
+
+        /** A notice whose button shows but takes no clicks while it closes, gone after 4 s. */
+        val CLOSING_NOTICE =
+            """
+            <div id="closing"><p>Notice</p><button id="save-browser-info-modal-btn" style="pointer-events:none">Understand</button></div>
+            <script>setTimeout(function(){document.getElementById('closing').remove()},4000)</script>
             """.trimIndent()
 
         /** monobank's ids; fields format themselves like the real ones (spaced number, slash in the date). */
