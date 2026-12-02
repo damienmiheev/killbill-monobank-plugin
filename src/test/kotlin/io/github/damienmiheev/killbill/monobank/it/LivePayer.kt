@@ -6,8 +6,10 @@ package io.github.damienmiheev.killbill.monobank.it
 
 import com.microsoft.playwright.Browser
 import com.microsoft.playwright.BrowserType
+import com.microsoft.playwright.Locator
 import com.microsoft.playwright.Page
 import com.microsoft.playwright.Playwright
+import com.microsoft.playwright.TimeoutError
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -140,15 +142,13 @@ class LivePayer(
         for (selector in DIALOG_BUTTONS) clicked = clickIfVisible(page, selector) || clicked
         // Only a button whose whole label is a confirmation: never "Continue without saving", "Do not confirm"...
         val buttons = page.locator("button:visible", Page.LocatorOptions().setHasText(CONFIRM_LABEL))
-        for (i in 0 until buttons.count()) {
-            val button = buttons.nth(i)
-            val label = button.innerText().trim()
-            if (DENY.containsMatchIn(label) || button.isDisabled) continue
-            button.click()
-            clicked = true
-            break
-        }
-        return clicked
+        val confirmed =
+            (0 until buttons.count()).map { buttons.nth(it) }.any { button ->
+                !DENY.containsMatchIn(button.innerText().trim()) &&
+                    !button.isDisabled &&
+                    gaveWay { button.click(Locator.ClickOptions().setTimeout(DIALOG_CLICK_TIMEOUT_MS)) }
+            }
+        return clicked || confirmed
     }
 
     private fun clickIfVisible(
@@ -156,9 +156,25 @@ class LivePayer(
         selector: String,
     ): Boolean {
         if (!page.isVisible(selector)) return false
-        page.click(selector)
-        return true
+        return gaveWay { page.click(selector, Page.ClickOptions().setTimeout(DIALOG_CLICK_TIMEOUT_MS)) }
     }
+
+    /**
+     * True when [click] went through. A dialog can stop taking clicks while it closes by itself (monobank's notice:
+     * visible, then aria-hidden): the click gives up after [DIALOG_CLICK_TIMEOUT_MS] and the payer goes on.
+     */
+    private fun gaveWay(click: () -> Unit): Boolean =
+        try {
+            click()
+            true
+        } catch (e: TimeoutError) {
+            LOG.info(
+                "A dialog took no click within {} ms ({}); going on",
+                DIALOG_CLICK_TIMEOUT_MS,
+                e.javaClass.simpleName,
+            )
+            false
+        }
 
     override fun close() {
         runCatching { browser.close() }
@@ -186,6 +202,8 @@ class LivePayer(
 
         private const val TYPE_DELAY_MS = 40.0
         private const val STEP_WAIT_MS = 1500.0
+        private const val DIALOG_CLICK_TIMEOUT_MS = 3000.0
+        private val LOG = org.slf4j.LoggerFactory.getLogger(LivePayer::class.java)
         private const val PAY_TIMEOUT_NANOS = 90_000_000_000L
     }
 }
