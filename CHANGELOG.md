@@ -5,6 +5,10 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-02
+
+### Changed
+
 - `reconcileIntervalSeconds` may go down to 2 s when Kill Bill runs in test mode (`org.killbill.server.test.mode=true`); otherwise it stays 30 to 3600, and the error says the 2 s floor needs test mode. The reconcile job's health heartbeat now beats for every item it works on.
 - A row held for REVIEW keeps the amount monobank took or holds in `processed_amount_minor` (only when monobank says it took or holds it, in the row's own currency); Kill Bill is still told, and refunds are still capped by, the charge's own amount.
 
@@ -85,7 +89,8 @@ failed at signing and at the Central Portal's validation.)
   the payment control plugins so invoices are paid, the cancel and public-key routes, and a reconcile job.
 - Encrypted card tokens bound to their payment method, removal at monobank on delete.
 
-[Unreleased]: https://github.com/damienmiheev/killbill-monobank-plugin/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/damienmiheev/killbill-monobank-plugin/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/damienmiheev/killbill-monobank-plugin/releases/tag/v0.1.7
 [0.1.6]: https://github.com/damienmiheev/killbill-monobank-plugin/releases/tag/v0.1.6
 [0.1.4]: https://github.com/damienmiheev/killbill-monobank-plugin/releases/tag/v0.1.4
 [0.1.3]: https://github.com/damienmiheev/killbill-monobank-plugin/releases/tag/v0.1.3
