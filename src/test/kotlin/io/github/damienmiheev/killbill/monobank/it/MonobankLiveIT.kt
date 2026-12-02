@@ -416,8 +416,9 @@ class MonobankLiveIT {
         // the saved card is the account's default method, so Kill Bill's auto-pay charges the new invoice itself, in
         // the background: wait until its payment is listed and its transaction is past UNKNOWN (the plugin answered).
         // When monobank's answer to the charge is lost (a network error, seen live on 2026-12-02), the plugin keeps it
-        // UNKNOWN and its reconcile finds the charge in monobank's statement once the row is 2 minutes old (every 30 s
-        // here, the statement at most once a minute): the wait goes on through that.
+        // UNKNOWN and its reconcile looks the charge up in monobank's statement once the row is 2 minutes old (every
+        // 30 s here), again 15 minutes after the attempt when monobank doesn't list it yet: the wait goes on through
+        // both lookups.
         fun status(found: JsonNode): String? {
             val first = found.path(0)
             val txs = first.path("transactions")
@@ -566,7 +567,7 @@ class MonobankLiveIT {
         val HOSTED_SAVING = mapOf("hosted" to "true", "saveCard" to "true")
         val WAIT: java.time.Duration = java.time.Duration.ofMinutes(3)
 
-        /** A charge whose answer was lost: its row's 2 minutes, the 30 s reconcile, the statement's minute; twice. */
-        val UNKNOWN_WAIT: java.time.Duration = java.time.Duration.ofMinutes(7)
+        /** A charge whose answer was lost: the reconcile's second statement lookup, 15 minutes after it, and a margin. */
+        val UNKNOWN_WAIT: java.time.Duration = java.time.Duration.ofMinutes(17)
     }
 }
