@@ -102,7 +102,10 @@ class ReconcileJob(
     /** One pass over everything that needs attention. Public for tests and operators. */
     fun runOnce() {
         heartbeat()
-        transactions.unsettled(BATCH).filter(::settleable).forEach(::settleQuietly)
+        for (row in transactions.unsettled(BATCH).filter(::settleable)) {
+            heartbeat()
+            settleQuietly(row)
+        }
         val inFlight = Duration.ofSeconds(settings.readTimeoutSeconds).plus(SENDING_MARGIN)
         for (row in transactions.dueOpen(BATCH, now().minus(maxOf(MIN_AGE, inFlight)))) {
             heartbeat()
@@ -118,11 +121,12 @@ class ReconcileJob(
             }
         }
         for (pm in paymentMethods.pendingCards(now().minus(MIN_AGE), BATCH)) {
+            heartbeat()
             pollCard(pm.tenantId, pm.sourceInvoiceId!!)
         }
         resolveReviews()
         metrics.holdsNearExpiry.set(transactions.holdsOlderThan(now().minus(HOLD_WARNING_AGE)))
-        cards.retryRemovals(BATCH)
+        cards.retryRemovals(BATCH, ::heartbeat)
         notifications.prune(now().minus(NOTIFICATION_RETENTION))
         heartbeat()
     }
@@ -133,6 +137,7 @@ class ReconcileJob(
     /** A row held for review is closed once an operator has fixed its Kill Bill transaction (design A11). */
     private fun resolveReviews() {
         for (row in transactions.review(BATCH)) {
+            heartbeat()
             try {
                 val state = settler.reviewedStatus(row) ?: continue
                 transactions.transition(row.recordId, setOf(TxState.REVIEW), TxChange(state, settled = true))

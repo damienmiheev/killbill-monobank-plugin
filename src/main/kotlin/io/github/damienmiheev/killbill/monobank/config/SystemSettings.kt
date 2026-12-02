@@ -44,6 +44,7 @@ class SystemSettings private constructor(
         const val KILLBILL_TEST_MODE = "org.killbill.server.test.mode"
         private const val MIN_RECONCILE_SECONDS = 30
         private const val MIN_TEST_RECONCILE_SECONDS = 2
+        private const val TEST_MODE_HINT = " (from $MIN_TEST_RECONCILE_SECONDS only when Kill Bill runs in test mode)"
 
         private const val KEY_BYTES = 32
         private val KEY_ID = Regex("[A-Za-z0-9_-]{1,32}")
@@ -91,10 +92,17 @@ class SystemSettings private constructor(
             val baseUri = baseUrl(raw("apiBaseUrl") ?: "https://api.monobank.ua", errors)
             val readTimeout =
                 seconds(raw("readTimeoutSeconds"), "readTimeoutSeconds", 15, 1..MAX_READ_TIMEOUT_SECONDS, errors)
-            val testMode = property(KILLBILL_TEST_MODE)?.trim() == "true"
+            val testMode = property(KILLBILL_TEST_MODE)?.trim().equals("true", ignoreCase = true)
             val minReconcile = if (testMode) MIN_TEST_RECONCILE_SECONDS else MIN_RECONCILE_SECONDS
             val reconcile =
-                seconds(raw("reconcileIntervalSeconds"), "reconcileIntervalSeconds", 300, minReconcile..3600, errors)
+                seconds(
+                    raw("reconcileIntervalSeconds"),
+                    "reconcileIntervalSeconds",
+                    300,
+                    minReconcile..3600,
+                    errors,
+                    hint = if (testMode) "" else TEST_MODE_HINT,
+                )
             val statement =
                 seconds(raw("statementMinIntervalSeconds"), "statementMinIntervalSeconds", 60, 1..3600, errors)
 
@@ -222,11 +230,12 @@ class SystemSettings private constructor(
             default: Long,
             range: IntRange,
             errors: MutableList<String>,
+            hint: String = "",
         ): Long {
             if (value == null) return default
             val parsed = value.toLongOrNull()
             if (parsed == null || parsed !in range.first.toLong()..range.last.toLong()) {
-                errors += "$name must be a number from ${range.first} to ${range.last}"
+                errors += "$name must be a number from ${range.first} to ${range.last}$hint"
                 return default
             }
             return parsed

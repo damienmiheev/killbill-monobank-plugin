@@ -50,9 +50,11 @@ class SystemSettingsTest {
 
     @Test
     fun `the reconcile interval may go down to 2 s only when Kill Bill runs in test mode`() {
-        val props = minimal().apply { put("${p}reconcileIntervalSeconds", "2") }
-        props[SystemSettings.KILLBILL_TEST_MODE] = "true"
-        assertThat(SystemSettings.load(props::get) { null }.reconcileIntervalSeconds).isEqualTo(2)
+        for (mode in listOf("true", "TRUE", " True ")) {
+            val props = minimal().apply { put("${p}reconcileIntervalSeconds", "2") }
+            props[SystemSettings.KILLBILL_TEST_MODE] = mode
+            assertThat(SystemSettings.load(props::get) { null }.reconcileIntervalSeconds).isEqualTo(2)
+        }
         assertThat(reconcileErrors("1", "true"))
             .containsExactly("reconcileIntervalSeconds must be a number from 2 to 3600")
         assertThat(reconcileErrors("3601", "true"))
@@ -64,7 +66,10 @@ class SystemSettingsTest {
         for (mode in listOf(null, "false", "", "yes")) {
             assertThat(reconcileErrors("29", mode))
                 .describedAs("test mode %s", mode)
-                .containsExactly("reconcileIntervalSeconds must be a number from 30 to 3600")
+                .containsExactly(
+                    "reconcileIntervalSeconds must be a number from 30 to 3600 " +
+                        "(from 2 only when Kill Bill runs in test mode)",
+                )
             assertThat(reconcileErrors("2", mode)).describedAs("test mode %s", mode).hasSize(1)
             assertThat(reconcileErrors("30", mode)).describedAs("test mode %s", mode).isEmpty()
         }

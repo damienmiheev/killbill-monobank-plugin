@@ -349,7 +349,11 @@ class OperationsIT : ServiceHarness() {
             clock = clock.plus(Duration.ofHours(25))
             reconcile.runOnce()
 
-            assertThat(transactions.findByRecord(refund.recordId)!!.state).isEqualTo(TxState.REVIEW)
+            val stale = transactions.findByRecord(refund.recordId)!!
+            assertThat(stale.state).isEqualTo(TxState.REVIEW)
+            assertThat(stale.errorCode).isEqualTo("OPERATION_STALE")
+            // monobank reported no amount for it: nothing is stored
+            assertThat(stale.processedAmountMinor).isNull()
             assertThat(metrics.operationStale.get()).isEqualTo(before + 1)
         } finally {
             fake.setRefundSettlement(io.github.damienmiheev.monobank.testkit.RefundSettlement.AUTOMATIC)

@@ -5,8 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
-- `reconcileIntervalSeconds` may go down to 2 s when Kill Bill runs in test mode (`org.killbill.server.test.mode=true`); otherwise it stays 30 to 3600.
-- A row held for REVIEW keeps the amount monobank took in `processed_amount_minor` (only in the row's own currency); Kill Bill is still told, and refunds are still capped by, the charge's own amount.
+- `reconcileIntervalSeconds` may go down to 2 s when Kill Bill runs in test mode (`org.killbill.server.test.mode=true`); otherwise it stays 30 to 3600, and the error says the 2 s floor needs test mode. The reconcile job's health heartbeat now beats for every item it works on.
+- A row held for REVIEW keeps the amount monobank took or holds in `processed_amount_minor` (only when monobank says it took or holds it, in the row's own currency); Kill Bill is still told, and refunds are still capped by, the charge's own amount.
 
 ## [0.1.6] - 2026-11-24
 

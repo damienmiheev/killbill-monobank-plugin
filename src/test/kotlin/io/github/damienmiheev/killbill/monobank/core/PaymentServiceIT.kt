@@ -299,6 +299,29 @@ class PaymentServiceIT : ServiceHarness() {
     }
 
     @Test
+    fun `a status with a negative or reversed amount goes to REVIEW without an amount`() {
+        for ((from, to) in listOf(
+            "\"amount\":700" to "\"amount\":-5",
+            "\"status\":\"success\"" to "\"status\":\"reversed\"",
+        )) {
+            val page = hostedPage("7.00")
+            fake.setWebhookDelivery(WebhookDelivery.MANUAL)
+            fake.payInvoice(page.invoiceId!!)
+            fake.dropPendingWebhooks { true }
+            val paid = fake.invoice(page.invoiceId)!!.statusJson
+            // a reversal of a different amount: monobank no longer holds anything of the row's
+            val body = paid.replace(from, to).replace("\"amount\":700", "\"amount\":650")
+            assertThat(body).contains(to)
+
+            handler.handle(body.toByteArray(), fake.signer.sign(body), null)
+
+            val row = transactions.findByRecord(page.recordId)!!
+            assertThat(row.state).describedAs(to).isEqualTo(TxState.REVIEW)
+            assertThat(row.processedAmountMinor).describedAs(to).isNull()
+        }
+    }
+
+    @Test
     fun `a purchase invoice monobank reports as held goes to REVIEW with monobank's amount`() {
         val page = hostedPage("6.00")
         fake.setWebhookDelivery(WebhookDelivery.MANUAL)
@@ -317,7 +340,7 @@ class PaymentServiceIT : ServiceHarness() {
     }
 
     @Test
-    fun `a card charge monobank answers with another amount keeps monobank's amount only in the row's currency`() {
+    fun `a card charge monobank answers with another amount keeps it only when taken, in the row's currency`() {
         data class Case(
             val status: String,
             val amount: Long,
@@ -325,9 +348,11 @@ class PaymentServiceIT : ServiceHarness() {
             val stored: Long?,
         )
         for (case in listOf(
+            // monobank's amount is kept only when it says it took the money, in hryvnia, and not negative
             Case("success", 1, 980, 1),
-            Case("processing", 1, 980, 1),
-            Case("failure", 1, 980, 1),
+            Case("processing", 1, 980, null),
+            Case("failure", 1, 980, null),
+            Case("success", -1, 980, null),
             Case("success", 900, 840, null),
             Case("processing", 900, 840, null),
         )) {

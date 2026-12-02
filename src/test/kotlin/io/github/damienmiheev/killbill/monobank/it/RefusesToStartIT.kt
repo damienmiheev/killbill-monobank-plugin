@@ -41,7 +41,10 @@ class RefusesToStartIT {
         KillBillStack(extraEnv = env, expectRunning = false).start().use { stack ->
             assertThat(stack.pluginState).isEqualTo("STOPPED")
             assertThat(stack.killbillLogs())
-                .contains("Invalid monobank plugin settings: reconcileIntervalSeconds must be a number from 30 to 3600")
+                .contains(
+                    "Invalid monobank plugin settings: reconcileIntervalSeconds must be a number from 30 to 3600 " +
+                        "(from 2 only when Kill Bill runs in test mode)",
+                )
         }
     }
 }
