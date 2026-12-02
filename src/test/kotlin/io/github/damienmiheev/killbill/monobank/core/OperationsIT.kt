@@ -220,6 +220,14 @@ class OperationsIT : ServiceHarness() {
         val closed = transactions.findByRecord(page.recordId)!!
         assertThat(closed.state).isEqualTo(TxState.SUCCESS)
         assertThat(closed.kbSettledAt).isNotNull
+        // monobank's amount stays on the row; Kill Bill is told, and refunds are capped by, the row's own amount
+        assertThat(held.processedAmountMinor).isEqualTo(1)
+        assertThat(closed.processedAmountMinor).isEqualTo(1)
+        assertThat(closed.killBillAmountMinor).isEqualTo(800)
+        val above = payments.refund(op(TransactionType.REFUND, page.accountId, page.paymentId, null, "8.01"))
+        assertThat(refusalCode(above)).isEqualTo(PaymentService.INVALID_OPERATION)
+        val full = stored(payments.refund(op(TransactionType.REFUND, page.accountId, page.paymentId, null, "8.00")))
+        assertThat(full.state).isIn(TxState.SUCCESS, TxState.PENDING)
     }
 
     @Test
@@ -341,11 +349,31 @@ class OperationsIT : ServiceHarness() {
             clock = clock.plus(Duration.ofHours(25))
             reconcile.runOnce()
 
-            assertThat(transactions.findByRecord(refund.recordId)!!.state).isEqualTo(TxState.REVIEW)
+            val stale = transactions.findByRecord(refund.recordId)!!
+            assertThat(stale.state).isEqualTo(TxState.REVIEW)
+            assertThat(stale.errorCode).isEqualTo("OPERATION_STALE")
+            // monobank reported no amount for it: nothing is stored
+            assertThat(stale.processedAmountMinor).isNull()
             assertThat(metrics.operationStale.get()).isEqualTo(before + 1)
         } finally {
             fake.setRefundSettlement(io.github.damienmiheev.monobank.testkit.RefundSettlement.AUTOMATIC)
         }
+    }
+
+    @Test
+    fun `a test-mode interval of 2 s is judged stalled no sooner than production's 30 s`() {
+        val health =
+            io.github.damienmiheev.killbill.monobank.health.MonobankHealthcheck(
+                dataSource,
+                TenantSettingsProvider(readRaw = { null }, boundAlias = { null }, env = { null }),
+                metrics,
+                Duration.ofSeconds(2),
+            ) { clock }
+        reconcile.runOnce()
+        clock = clock.plus(Duration.ofSeconds(149)) // 90 s (three of 30 s) and a minute
+        assertThat(health.getHealthStatus(null, null).isHealthy).isTrue()
+        clock = clock.plus(Duration.ofSeconds(2))
+        assertThat(health.getHealthStatus(null, null).details["reconcile"]).isEqualTo("stalled")
     }
 
     @Test

@@ -34,6 +34,49 @@ class SystemSettingsTest {
         assertThat(s.notificationSharedSecret).isNull()
     }
 
+    private fun reconcileErrors(
+        seconds: String,
+        testMode: String?,
+    ): List<String> {
+        val props = minimal().apply { put("${p}reconcileIntervalSeconds", seconds) }
+        testMode?.let { props[SystemSettings.KILLBILL_TEST_MODE] = it }
+        return try {
+            SystemSettings.load(props::get) { null }
+            emptyList()
+        } catch (e: InvalidSettingsException) {
+            e.errors
+        }
+    }
+
+    @Test
+    fun `the reconcile interval may go down to 2 s only when Kill Bill runs in test mode`() {
+        for (mode in listOf("true", "TRUE", " True ")) {
+            val props = minimal().apply { put("${p}reconcileIntervalSeconds", "2") }
+            props[SystemSettings.KILLBILL_TEST_MODE] = mode
+            assertThat(SystemSettings.load(props::get) { null }.reconcileIntervalSeconds).isEqualTo(2)
+        }
+        assertThat(reconcileErrors("1", "true"))
+            .containsExactly("reconcileIntervalSeconds must be a number from 2 to 3600")
+        assertThat(reconcileErrors("3601", "true"))
+            .containsExactly("reconcileIntervalSeconds must be a number from 2 to 3600")
+    }
+
+    @Test
+    fun `outside test mode the reconcile interval stays at least 30 s`() {
+        for (mode in listOf(null, "false", "", "yes")) {
+            assertThat(reconcileErrors("29", mode))
+                .describedAs("test mode %s", mode)
+                .containsExactly(
+                    "reconcileIntervalSeconds must be a number from 30 to 3600 " +
+                        "(from 2 only when Kill Bill runs in test mode)",
+                )
+            assertThat(reconcileErrors("2", mode)).describedAs("test mode %s", mode).hasSize(1)
+            assertThat(reconcileErrors("30", mode)).describedAs("test mode %s", mode).isEmpty()
+        }
+        val props = minimal().apply { put("${p}reconcileIntervalSeconds", "30") }
+        assertThat(SystemSettings.load(props::get) { null }.reconcileIntervalSeconds).isEqualTo(30)
+    }
+
     @Test
     fun `values may come from the environment`() {
         val props = minimal().apply { put("${p}kbPassword", "env:PLUGIN_PW") }

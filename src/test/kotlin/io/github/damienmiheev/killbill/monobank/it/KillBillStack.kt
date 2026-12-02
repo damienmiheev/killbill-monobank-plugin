@@ -236,6 +236,18 @@ class KillBillStack(
                 ),
         )
 
+    /** Posts [body] to the plugin's webhook route with monobank's signature header [sign], as monobank would. */
+    fun notify(
+        body: String,
+        sign: String,
+    ): Response =
+        send(
+            request("/plugins/killbill-monobank/notification", null, auth = false)
+                .header("Content-Type", "application/json")
+                .header("X-Sign", sign)
+                .POST(HttpRequest.BodyPublishers.ofString(body)),
+        )
+
     /** A Kill Bill user with exactly [permissions]; returns its name and password. */
     fun createUser(permissions: List<String>): Pair<String, String> {
         val name = "it-user-${UUID.randomUUID()}"

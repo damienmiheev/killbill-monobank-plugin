@@ -55,6 +55,22 @@ class TransactionPropertiesTest {
     private fun TxRow.props(): Map<String, Any?> = transactionProperties(this).associate { it.key to it.value }
 
     @Test
+    fun `a charge tells Kill Bill its own amount, a capture or refund what monobank processed`() {
+        for (type in listOf(TransactionType.PURCHASE, TransactionType.AUTHORIZE)) {
+            for (state in listOf(TxState.REVIEW, TxState.SUCCESS)) {
+                val held = row(state).copy(type = type, processedAmountMinor = 1)
+                assertThat(held.killBillAmountMinor).describedAs("$type $state").isEqualTo(1000)
+            }
+        }
+        for (type in listOf(TransactionType.CAPTURE, TransactionType.REFUND, TransactionType.VOID)) {
+            assertThat(row(TxState.SUCCESS).copy(type = type, processedAmountMinor = 400).killBillAmountMinor)
+                .describedAs(type.name)
+                .isEqualTo(400)
+            assertThat(row(TxState.PENDING).copy(type = type).killBillAmountMinor).isEqualTo(1000)
+        }
+    }
+
+    @Test
     fun `every transaction carries the plugin's row state under state, whatever the state`() {
         for (state in TxState.entries) {
             assertThat(row(state).props()["state"]).describedAs(state.name).isEqualTo(state.name)

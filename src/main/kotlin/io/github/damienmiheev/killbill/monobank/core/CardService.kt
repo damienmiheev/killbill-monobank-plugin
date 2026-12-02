@@ -46,9 +46,18 @@ class CardService(
         removeAtMonobank(paymentMethods.find(paymentMethodId) ?: row)
     }
 
-    /** Retries removals that failed earlier (called by the reconcile job). */
-    fun retryRemovals(limit: Int) {
-        paymentMethods.deletedWithToken(limit).forEach(::removeAtMonobank)
+    /**
+     * Retries removals that failed earlier (called by the reconcile job). [beforeEach] runs before each card: the job's
+     * sign of life.
+     */
+    fun retryRemovals(
+        limit: Int,
+        beforeEach: () -> Unit = {},
+    ) {
+        for (row in paymentMethods.deletedWithToken(limit)) {
+            beforeEach()
+            removeAtMonobank(row)
+        }
     }
 
     private fun removeAtMonobank(row: PmRow) {

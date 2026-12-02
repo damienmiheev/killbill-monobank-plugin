@@ -72,7 +72,7 @@ Any value may be `env:NAME` to read it from the environment.
 | `notificationSharedSecret` | no | If set (at least 32 characters), webhook calls must carry it in `X-Notification-Secret` (for setups that forward monobank's webhook). |
 | `apiBaseUrl` | no | Default `https://api.monobank.ua`. https only; plain http only for local and test hosts. |
 | `readTimeoutSeconds` | no | Default 15, at most 25 (Kill Bill gives a plugin call 30 s). |
-| `reconcileIntervalSeconds` | no | Default 300. |
+| `reconcileIntervalSeconds` | no | Default 300, from 30 to 3600; from 2 when Kill Bill runs in test mode (`org.killbill.server.test.mode=true`). |
 | `statementMinIntervalSeconds` | no | Default 60. |
 
 The plugin refuses to start, listing every problem, when a required setting is missing or invalid.
@@ -146,7 +146,7 @@ Routes under `/plugins/killbill-monobank/`:
 
 `GET /plugins/killbill-monobank/healthcheck` (and Kill Bill's `/1.0/healthcheck`). With tenant API key headers it
 also reports whether that tenant's settings are valid. It is unhealthy when the database or schema is missing, the
-tenant's settings are invalid, or the reconcile job has not run for three intervals. The counters an operator alerts
+tenant's settings are invalid, or the reconcile job has not run for three intervals (at least 90 s) and a minute. The counters an operator alerts
 on (`stateConflict`, `unexpectedReversal`, `amountMismatch`, `unknownClosed`, `signatureFailed`, `holdsNearExpiry`,
 `operationStale`)
 are shown only to authenticated Kill Bill callers. It never calls monobank and never returns secrets.
