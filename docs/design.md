@@ -91,7 +91,7 @@ Costs, accepted:
 | `caller_ref` | The caller's own ID for this payment (property `callerRef`, e.g. a checkout ID). Stored and returned as a property. |
 | `invoice_id` | monobank's invoice. CAPTURE, VOID and REFUND carry their parent's. Partial unique index on (`invoice_id`) where the type is AUTHORIZE or PURCHASE. |
 | `amount_minor`, `currency` | What Kill Bill asked for. |
-| `processed_amount_minor` | What monobank reports for this operation. A refund never changes its parent's value. |
+| `processed_amount_minor` | What monobank reports for this operation. A refund never changes its parent's value. A charge held for REVIEW keeps monobank's amount here when monobank reports it in the row's currency (null for another currency, and for `operation_stale`); a charge always reports its own `amount_minor` to Kill Bill and caps refunds by it, during the review and after an operator settles it. |
 | `state` | `SENDING`, `PENDING`, `UNKNOWN`, `SUCCESS`, `FAILED`, `CANCELED`, `REVIEW` (A4) |
 | `kb_settled_at` | When Kill Bill was last brought in line with a final state. Null means there is still work to do (A6). |
 | `mono_status`, `mono_modified_at` | The raw monobank status and `modifiedDate` of the last applied event. |
@@ -166,7 +166,7 @@ monobank documents **no idempotency key**. Two calls with the same `reference` o
   - Statement calls are made only for these rows, one window per tenant per run, at most once a minute.
 - **UNKNOWN refunds and voids** follow the same rule, matched by `extRef` in `cancelList`.
 - **PENDING captures, voids and refunds** that monobank has not finished after 24 hours go to REVIEW and raise `operation_stale`: they would otherwise block the next operation on that payment without anyone noticing.
-- **REVIEW** waits for an operator. Kill Bill's `fixPaymentTransactionState` (staff, through the caller's admin) closes it; the reconcile job reads that Kill Bill status and closes the plugin row in the same state (settled). The row keeps monobank's invoice id and status so the operator can find the payment.
+- **REVIEW** waits for an operator. Kill Bill's `fixPaymentTransactionState` (staff, through the caller's admin) closes it; the reconcile job reads that Kill Bill status and closes the plugin row in the same state (settled). The row keeps monobank's invoice id and status so the operator can find the payment, and the amount monobank took (in the row's currency) so the operator sees what to settle or refund.
 - **WRONG_CANCEL_AMOUNT** on a refund or void is a rejection: the row is CANCELED (nothing was cancelled by this call). The refund guard counts only refunds in SUCCESS, PENDING, SENDING, UNKNOWN or REVIEW, and a refund whose earlier attempt is still unresolved blocks a new one on the same invoice, so a retry can never refund twice.
 
 **Forward only.** SENDING → PENDING/UNKNOWN → SUCCESS/FAILED/REVIEW. Updates are guarded by `WHERE state IN (…)` and by `mono_modified_at`. A late synchronous response never overwrites a newer webhook, and `processing` never overwrites `success`. When evidence of success arrives for a FAILED row (only possible after `unknown_closed`), the row is not changed. It raises `state_conflict` for an operator, who refunds or fixes it.
@@ -368,7 +368,7 @@ There is no global fallback token. A tenant without valid config can't make paym
 | `…monobank.tokenHmacKey` | Base64 key for `card_token_hmac`, or `env:NAME`. Required. |
 | `…monobank.merchantTokenBindings` | `apiKey:alias[,…]`: which `env:` alias each tenant (named by its Kill Bill API key, chosen before the tenant exists) may use. |
 | `…monobank.notificationSharedSecret` | Optional (A7), at least 32 characters. |
-| `…monobank.reconcileIntervalSeconds`, `readTimeoutSeconds`, `statementMinIntervalSeconds` | Tuning. `readTimeoutSeconds` is at most 25: Kill Bill gives a plugin call 30 s. |
+| `…monobank.reconcileIntervalSeconds`, `readTimeoutSeconds`, `statementMinIntervalSeconds` | Tuning. `readTimeoutSeconds` is at most 25: Kill Bill gives a plugin call 30 s. `reconcileIntervalSeconds` is 30 to 3600, or from 2 when Kill Bill runs in test mode (`org.killbill.server.test.mode=true`, read through the plugin's config properties). |
 | `…monobank.apiBaseUrl` | Default `https://api.monobank.ua`. Must be https; plain http only for local and test hosts (`localhost`, `*.internal`, `*.local`, `*.test`), where tests run a fake. |
 
 ## A10. Threat model (plugin)

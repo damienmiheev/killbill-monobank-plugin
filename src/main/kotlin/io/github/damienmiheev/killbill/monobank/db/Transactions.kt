@@ -65,7 +65,21 @@ data class TxRow(
     val nextCheckAt: Instant?,
     val createdAt: Instant,
     val updatedAt: Instant,
-)
+) {
+    /**
+     * The amount Kill Bill is told, and a refund is capped by. A charge is only ever taken at its own amount: any
+     * other amount from monobank holds it for review (design A4), and the row then keeps monobank's amount in
+     * [processedAmountMinor] for the operator, during the review and after it. So a charge always reports its own
+     * amount; a capture or refund reports what monobank processed.
+     */
+    val killBillAmountMinor: Long
+        get() =
+            if (type == TransactionType.PURCHASE || type == TransactionType.AUTHORIZE) {
+                amountMinor
+            } else {
+                processedAmountMinor ?: amountMinor
+            }
+}
 
 /** What a claim of a new transaction ran into (design A4 steps 1–2). */
 sealed interface Claim {

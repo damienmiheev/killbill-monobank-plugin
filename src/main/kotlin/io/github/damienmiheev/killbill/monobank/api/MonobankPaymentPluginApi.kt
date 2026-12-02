@@ -360,7 +360,7 @@ class MonobankPaymentPluginApi(
             row.paymentId,
             row.transactionId,
             row.type,
-            Money(row.processedAmountMinor ?: row.amountMinor, currency).toMajor(),
+            Money(row.killBillAmountMinor, currency).toMajor(),
             Currency.valueOf(row.currency),
             row.state.pluginStatus,
             row.errorCode,

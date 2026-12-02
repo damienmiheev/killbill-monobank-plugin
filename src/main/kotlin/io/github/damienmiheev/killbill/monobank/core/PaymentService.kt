@@ -426,7 +426,12 @@ class PaymentService(
                 if (response.amount != row.amountMinor ||
                     !Money.isSameCurrency(response.ccy, Money.currency(row.currency))
                 ) {
-                    review(row, "monobank reports ${response.amount}/${response.ccy}", it)
+                    // whatever the operation status: the row keeps what monobank took, in the row's currency only
+                    review(
+                        row,
+                        "monobank reports ${response.amount}/${response.ccy}",
+                        it.copy(processedAmountMinor = inRowCurrency(row, response.amount, response.ccy)),
+                    )
                 } else {
                     it
                 }
@@ -532,7 +537,7 @@ class PaymentService(
             val charge =
                 rows.firstOrNull { it.type == TransactionType.PURCHASE && it.state == TxState.SUCCESS }
                     ?: rows.firstOrNull { it.type == TransactionType.CAPTURE && it.state == TxState.SUCCESS }
-            val refundable = charge?.let { it.processedAmountMinor ?: it.amountMinor } ?: 0L
+            val refundable = charge?.killBillAmountMinor ?: 0L
             val refunded =
                 rows
                     .filter {
@@ -941,7 +946,10 @@ class PaymentService(
                         return review(
                             row,
                             "monobank reports ${status.amount}/${status.ccy}",
-                        ).copy(invoiceId = status.invoiceId)
+                        ).copy(
+                            invoiceId = status.invoiceId,
+                            processedAmountMinor = inRowCurrency(row, status.amount, status.ccy),
+                        )
                     }
                     base.copy(state = TxState.SUCCESS, processedAmountMinor = status.amount)
                 }
@@ -964,6 +972,7 @@ class PaymentService(
 
                 InvoiceStatus.HOLD -> {
                     review(row, "a purchase invoice is held")
+                        .copy(processedAmountMinor = inRowCurrency(row, status.amount, status.ccy))
                 }
 
                 else -> {
@@ -1105,6 +1114,13 @@ class PaymentService(
         row: TxRow,
         status: InvoiceStatusResponse,
     ): Boolean = status.amount == row.amountMinor && Money.isSameCurrency(status.ccy, Money.currency(row.currency))
+
+    /** monobank's [amount] when it is in the row's currency; an amount in another currency is none of the row's. */
+    private fun inRowCurrency(
+        row: TxRow,
+        amount: Long,
+        ccy: Int,
+    ): Long? = amount.takeIf { Money.isSameCurrency(ccy, Money.currency(row.currency)) }
 
     /** REVIEW keeps what monobank said (invoice id, status, time) so an operator can find the payment. */
     private fun review(

@@ -30,4 +30,18 @@ class RefusesToStartIT {
                 .contains("Invalid monobank plugin settings: cardKeys: each entry must be id:base64key")
         }
     }
+
+    @Test
+    fun `outside Kill Bill's test mode a reconcile interval below 30 s is refused`() {
+        val env =
+            mapOf(
+                "KB_org_killbill_server_test_mode" to "false",
+                "KB_org_killbill_billing_plugin_monobank_reconcileIntervalSeconds" to "2",
+            )
+        KillBillStack(extraEnv = env, expectRunning = false).start().use { stack ->
+            assertThat(stack.pluginState).isEqualTo("STOPPED")
+            assertThat(stack.killbillLogs())
+                .contains("Invalid monobank plugin settings: reconcileIntervalSeconds must be a number from 30 to 3600")
+        }
+    }
 }

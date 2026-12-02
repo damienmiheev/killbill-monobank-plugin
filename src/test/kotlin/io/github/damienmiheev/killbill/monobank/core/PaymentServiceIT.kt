@@ -13,6 +13,7 @@ import io.github.damienmiheev.killbill.monobank.db.Db
 import io.github.damienmiheev.killbill.monobank.db.NotificationDao
 import io.github.damienmiheev.killbill.monobank.db.PaymentMethodDao
 import io.github.damienmiheev.killbill.monobank.db.TransactionDao
+import io.github.damienmiheev.killbill.monobank.db.TxChange
 import io.github.damienmiheev.killbill.monobank.db.TxRow
 import io.github.damienmiheev.killbill.monobank.db.TxState
 import io.github.damienmiheev.killbill.monobank.mono.MonobankClients
@@ -91,6 +92,36 @@ class PaymentServiceIT : ServiceHarness() {
         assertThat(found.state).isEqualTo(TxState.SUCCESS)
         assertThat(found.invoiceId).isNotNull
         assertThat(settled.map { it.recordId }).contains(unknown.recordId)
+    }
+
+    @Test
+    fun `runs closer together than statementMinIntervalSeconds read the statement once`() {
+        val unknown =
+            List(2) {
+                val (account, pm) = cardHolder()
+                fake.injectFault(MonobankPaths.WALLET_PAYMENT, Fault.timeoutWithoutProcessing())
+                val row = stored(payments.charge(op(TransactionType.PURCHASE, account, UUID.randomUUID(), pm, "3.00")))
+                fake.clearFaults()
+                row
+            }
+        assertThat(unknown.map { it.state }).containsOnly(TxState.UNKNOWN)
+        val before = fake.requestCount(MonobankPaths.STATEMENT)
+
+        // a 2 s reconcile runs many times inside the statement interval (1 s here, frozen clock): one read only
+        clock = clock.plus(Duration.ofMinutes(3))
+        reconcile.runOnce()
+        reconcile.runOnce()
+        reconcile.runOnce()
+        assertThat(fake.requestCount(MonobankPaths.STATEMENT) - before).isEqualTo(1)
+
+        clock = clock.plus(Duration.ofSeconds(1))
+        reconcile.runOnce()
+        assertThat(fake.requestCount(MonobankPaths.STATEMENT) - before).isEqualTo(2)
+
+        // closed, so the next test's unknown charges are not queued behind these
+        unknown.forEach {
+            transactions.transition(it.recordId, TxState.OPEN, TxChange(TxState.FAILED, settled = true))
+        }
     }
 
     @Test
@@ -259,8 +290,59 @@ class PaymentServiceIT : ServiceHarness() {
         val result = handler.handle(body.toByteArray(), fake.signer.sign(body), null)
 
         assertThat(result).isEqualTo(NotificationHandler.Result.APPLIED)
-        assertThat(transactions.findByRecord(hosted.recordId)!!.state).isEqualTo(TxState.REVIEW)
+        val held = transactions.findByRecord(hosted.recordId)!!
+        assertThat(held.state).isEqualTo(TxState.REVIEW)
         assertThat(metrics.amountMismatch.get()).isGreaterThan(0)
+        // the row keeps what monobank took; Kill Bill is still told the row's own amount
+        assertThat(held.processedAmountMinor).isEqualTo(1)
+        assertThat(held.killBillAmountMinor).isEqualTo(800)
+    }
+
+    @Test
+    fun `a purchase invoice monobank reports as held goes to REVIEW with monobank's amount`() {
+        val page = hostedPage("6.00")
+        fake.setWebhookDelivery(WebhookDelivery.MANUAL)
+        fake.payInvoice(page.invoiceId!!)
+        fake.dropPendingWebhooks { true }
+        val paid = fake.invoice(page.invoiceId)!!.statusJson
+        val held = paid.replace("\"status\":\"success\"", "\"status\":\"hold\"")
+        assertThat(held).contains("\"status\":\"hold\"")
+
+        handler.handle(held.toByteArray(), fake.signer.sign(held), null)
+
+        val row = transactions.findByRecord(page.recordId)!!
+        assertThat(row.state).isEqualTo(TxState.REVIEW)
+        assertThat(row.processedAmountMinor).isEqualTo(600)
+        assertThat(settled.map { it.recordId }).doesNotContain(page.recordId)
+    }
+
+    @Test
+    fun `a card charge monobank answers with another amount keeps monobank's amount only in the row's currency`() {
+        data class Case(
+            val status: String,
+            val amount: Long,
+            val ccy: Int,
+            val stored: Long?,
+        )
+        for (case in listOf(
+            Case("success", 1, 980, 1),
+            Case("processing", 1, 980, 1),
+            Case("failure", 1, 980, 1),
+            Case("success", 900, 840, null),
+            Case("processing", 900, 840, null),
+        )) {
+            val (account, pm) = cardHolder()
+            val body =
+                """{"invoiceId":"forged-${UUID.randomUUID()}","status":"${case.status}","amount":${case.amount},""" +
+                    """"ccy":${case.ccy}}"""
+            fake.injectFault(MonobankPaths.WALLET_PAYMENT, Fault.response(200, body))
+            val row = stored(payments.charge(op(TransactionType.PURCHASE, account, UUID.randomUUID(), pm, "9.00")))
+            fake.clearFaults()
+
+            assertThat(row.state).describedAs(case.toString()).isEqualTo(TxState.REVIEW)
+            assertThat(row.processedAmountMinor).describedAs(case.toString()).isEqualTo(case.stored)
+            assertThat(row.killBillAmountMinor).describedAs(case.toString()).isEqualTo(900)
+        }
     }
 
     @Test
@@ -470,6 +552,8 @@ class PaymentServiceIT : ServiceHarness() {
         val held = transactions.findByRecord(page.recordId)!!
         assertThat(held.state).isEqualTo(TxState.REVIEW)
         assertThat(settled.map { it.recordId }).doesNotContain(page.recordId)
+        // an amount in dollars is no amount of a hryvnia row
+        assertThat(held.processedAmountMinor).isNull()
     }
 
     @Test

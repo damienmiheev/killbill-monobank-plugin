@@ -220,6 +220,14 @@ class OperationsIT : ServiceHarness() {
         val closed = transactions.findByRecord(page.recordId)!!
         assertThat(closed.state).isEqualTo(TxState.SUCCESS)
         assertThat(closed.kbSettledAt).isNotNull
+        // monobank's amount stays on the row; Kill Bill is told, and refunds are capped by, the row's own amount
+        assertThat(held.processedAmountMinor).isEqualTo(1)
+        assertThat(closed.processedAmountMinor).isEqualTo(1)
+        assertThat(closed.killBillAmountMinor).isEqualTo(800)
+        val above = payments.refund(op(TransactionType.REFUND, page.accountId, page.paymentId, null, "8.01"))
+        assertThat(refusalCode(above)).isEqualTo(PaymentService.INVALID_OPERATION)
+        val full = stored(payments.refund(op(TransactionType.REFUND, page.accountId, page.paymentId, null, "8.00")))
+        assertThat(full.state).isIn(TxState.SUCCESS, TxState.PENDING)
     }
 
     @Test
