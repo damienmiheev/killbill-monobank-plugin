@@ -144,9 +144,14 @@ class LivePayer(
         val buttons = page.locator("button:visible", Page.LocatorOptions().setHasText(CONFIRM_LABEL))
         val confirmed =
             (0 until buttons.count()).map { buttons.nth(it) }.any { button ->
-                !DENY.containsMatchIn(button.innerText().trim()) &&
-                    !button.isDisabled &&
-                    gaveWay { button.click(Locator.ClickOptions().setTimeout(DIALOG_CLICK_TIMEOUT_MS)) }
+                // The list can shrink while a dialog closes: every read of a button gives up as fast as its click.
+                gaveWay {
+                    val label = button.innerText(Locator.InnerTextOptions().setTimeout(DIALOG_CLICK_TIMEOUT_MS)).trim()
+                    val disabled = button.isDisabled(Locator.IsDisabledOptions().setTimeout(DIALOG_CLICK_TIMEOUT_MS))
+                    val confirms = !DENY.containsMatchIn(label) && !disabled
+                    if (confirms) button.click(Locator.ClickOptions().setTimeout(DIALOG_CLICK_TIMEOUT_MS))
+                    confirms
+                }
             }
         return clicked || confirmed
     }
@@ -156,17 +161,20 @@ class LivePayer(
         selector: String,
     ): Boolean {
         if (!page.isVisible(selector)) return false
-        return gaveWay { page.click(selector, Page.ClickOptions().setTimeout(DIALOG_CLICK_TIMEOUT_MS)) }
+        return gaveWay {
+            page.click(selector, Page.ClickOptions().setTimeout(DIALOG_CLICK_TIMEOUT_MS))
+            true
+        }
     }
 
     /**
-     * True when [click] went through. A dialog can stop taking clicks while it closes by itself (monobank's notice:
-     * visible, then aria-hidden): the click gives up after [DIALOG_CLICK_TIMEOUT_MS] and the payer goes on.
+     * What [click] answers (true when it clicked), or false when the page didn't let it within
+     * [DIALOG_CLICK_TIMEOUT_MS]: a dialog can stop taking clicks while it closes by itself (monobank's notice: visible,
+     * then aria-hidden), and the payer goes on.
      */
-    private fun gaveWay(click: () -> Unit): Boolean =
+    private fun gaveWay(click: () -> Boolean): Boolean =
         try {
             click()
-            true
         } catch (e: TimeoutError) {
             LOG.info(
                 "A dialog took no click within {} ms ({}); going on",
