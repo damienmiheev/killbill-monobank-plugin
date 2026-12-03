@@ -282,6 +282,80 @@ class MonobankLiveIT {
         report("void", voided.status())
     }
 
+    /**
+     * A card check (Seqra's SEQ-159): a hosted hold that saves the card, released (VOID) as soon as it is held, leaves a
+     * saved card that pays; the same card saved again on a second method still pays once the first method is deleted.
+     */
+    @Test
+    @Order(15)
+    fun `a hold that saves the card and is released at once leaves a card that pays`() {
+        val mode = System.getenv("MONOBANK_LIVE_PAY")
+        assumeTrue(mode == "1" || mode == "auto", "MONOBANK_LIVE_PAY is not 1 or auto")
+        val account = stack.createAccount(tenant)
+        val first = stack.addPaymentMethod(tenant, account)
+        val check = checkAndRelease(mode, account, first, "card check 1")
+        report("card after an early release", awaitCardSettled(first))
+        assertThat(cardStatus(first)).isEqualTo("ACTIVE")
+        chargeAndRefund(account, first, "charge after the card check")
+
+        val second = stack.addPaymentMethod(tenant, account)
+        checkAndRelease(mode, account, second, "card check 2")
+        assertThat(awaitCardSettled(second)).isEqualTo("ACTIVE")
+        val deleted = stack.delete("/1.0/kb/paymentMethods/$first", tenant)
+        report("delete the first method", deleted.status.toString())
+        assertThat(deleted.status).isEqualTo(204)
+        chargeAndRefund(account, second, "charge on the second method")
+        report("first check at monobank", mono.invoices.status(check).statusRaw)
+    }
+
+    /** Pays a hosted 1.00 hold that saves the card on [pm], VOIDs it once held; returns monobank's invoice id. */
+    private fun checkAndRelease(
+        mode: String,
+        account: String,
+        pm: String,
+        what: String,
+    ): String {
+        val id = paymentId(stack.pay(tenant, account, pm, "AUTHORIZE", "1.00", properties = HOSTED_SAVING))
+        val url = stack.payment(tenant, id, withPluginInfo = true).prop("formUrl")!!
+        if (mode == "auto") {
+            val card = checkNotNull(LivePayer.TestCard.fromEnv(System.getenv("MONOBANK_TEST_CARD")))
+            LivePayer(card).use { it.pay(url, what.replace(' ', '-')) { settledInKillBill(id) } }
+        } else {
+            println("LIVE-PAY ($what: hold 1.00 UAH, saves the card): $url")
+        }
+        val held = awaitPaid(id, what)
+        report(what, held.status())
+        assertThat(
+            held
+                .path("transactions")
+                .first()
+                .path("status")
+                .asText(),
+        ).isEqualTo("SUCCESS")
+        report("$what card when held", cardStatus(pm))
+        val invoiceId = stack.payment(tenant, id, withPluginInfo = true).prop("invoiceId")!!
+        val answer = stack.followUp(tenant, id, "VOID")
+        report("$what release answer", "${answer.status} ${mono.invoices.status(invoiceId).statusRaw}")
+        stack.awaitPayment(tenant, id, WAIT) {
+            stack.payment(tenant, id, withPluginInfo = true).path("transactions").last().let { tx ->
+                tx.path("transactionType").asText() == "VOID" && tx.path("status").asText() == "SUCCESS"
+            }
+        }
+        report("$what released", mono.invoices.status(invoiceId).statusRaw)
+        return invoiceId
+    }
+
+    private fun chargeAndRefund(
+        account: String,
+        pm: String,
+        what: String,
+    ) {
+        val charge = stack.pay(tenant, account, pm, "PURCHASE", "1.00")
+        assertThat(completeSavedCard(charge, what)).isEqualTo("SUCCESS")
+        stack.followUp(tenant, paymentId(charge), "REFUND", "1.00")
+        assertThat(awaitAmount(paymentId(charge), "refundedAmount", "1.00")).isEqualByComparingTo("1.00")
+    }
+
     @Test
     @Order(20)
     fun `hold on a saved card`() {
