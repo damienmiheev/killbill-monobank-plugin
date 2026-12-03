@@ -283,8 +283,10 @@ class MonobankLiveIT {
     }
 
     /**
-     * A card check (Seqra's SEQ-159): a hosted hold that saves the card, released (VOID) as soon as it is held, leaves a
-     * saved card that pays; the same card saved again on a second method still pays once the first method is deleted.
+     * A card check (Seqra's SEQ-159): a hosted hold that saves the card, released (VOID) as soon as it is held, is
+     * `reversed` at monobank and leaves a saved card that pays. The same card saved again on a second method still
+     * pays once the first method is deleted (whether monobank gave the same card token or not). Not yet seen live: a
+     * page of an account that already has a saved card may offer that card instead of the card form.
      */
     @Test
     @Order(15)
@@ -294,18 +296,18 @@ class MonobankLiveIT {
         val account = stack.createAccount(tenant)
         val first = stack.addPaymentMethod(tenant, account)
         val check = checkAndRelease(mode, account, first, "card check 1")
-        report("card after an early release", awaitCardSettled(first))
-        assertThat(cardStatus(first)).isEqualTo("ACTIVE")
+        assertThat(awaitCardSettled(first)).describedAs("card after an early release").isEqualTo("ACTIVE")
         chargeAndRefund(account, first, "charge after the card check")
 
         val second = stack.addPaymentMethod(tenant, account)
         checkAndRelease(mode, account, second, "card check 2")
         assertThat(awaitCardSettled(second)).isEqualTo("ACTIVE")
+        // addPaymentMethod makes the second method the default, so the first can be deleted
         val deleted = stack.delete("/1.0/kb/paymentMethods/$first", tenant)
         report("delete the first method", deleted.status.toString())
         assertThat(deleted.status).isEqualTo(204)
         chargeAndRefund(account, second, "charge on the second method")
-        report("first check at monobank", mono.invoices.status(check).statusRaw)
+        assertThat(mono.invoices.status(check).statusRaw).isEqualTo("reversed")
     }
 
     /** Pays a hosted 1.00 hold that saves the card on [pm], VOIDs it once held; returns monobank's invoice id. */
@@ -341,7 +343,9 @@ class MonobankLiveIT {
                 tx.path("transactionType").asText() == "VOID" && tx.path("status").asText() == "SUCCESS"
             }
         }
-        report("$what released", mono.invoices.status(invoiceId).statusRaw)
+        val released = mono.invoices.status(invoiceId).statusRaw
+        report("$what released", released)
+        assertThat(released).describedAs("the hold at monobank after the release").isEqualTo("reversed")
         return invoiceId
     }
 
