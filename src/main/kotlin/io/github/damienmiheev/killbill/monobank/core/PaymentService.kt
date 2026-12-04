@@ -785,10 +785,7 @@ class PaymentService(
                 from = setOf(TxState.SENDING)
                 TxChange(TxState.UNKNOWN, errorCode = OUTCOME_UNKNOWN, nextCheckAt = now().plus(FIRST_CHECK))
             }
-        metrics.countCall(
-            row.type,
-            if (unexpected) PluginMetrics.Outcome.ERROR else PluginMetrics.Outcome.of(result.state, result.errorCode),
-        )
+        metrics.countCall(row.type, PluginMetrics.Outcome.of(result.state, result.errorCode, unexpected))
         // Kill Bill gives up on a plugin call after 30 s and keeps it UNKNOWN: then it has not learnt this answer.
         val inTime = Duration.ofNanos(System.nanoTime() - started) < ANSWER_BUDGET
         val change = if (inTime) result else result.copy(settled = false)

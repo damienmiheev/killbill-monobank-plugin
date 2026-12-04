@@ -87,16 +87,22 @@ class PluginMetrics(
         ;
 
         companion object {
+            /** [unexpected]: the call failed inside the plugin (a bug; monobank's malformed answers are UNKNOWN). */
             fun of(
                 state: TxState,
                 errorCode: String?,
+                unexpected: Boolean = false,
             ): Outcome =
-                when (state) {
-                    TxState.SUCCESS, TxState.PENDING -> OK
-                    TxState.FAILED -> DECLINED
-                    TxState.CANCELED -> if (errorCode == PaymentService.NOT_SENT) UNSENT else REFUSED
-                    TxState.UNKNOWN, TxState.SENDING -> UNKNOWN
-                    TxState.REVIEW -> REVIEW
+                if (unexpected) {
+                    ERROR
+                } else {
+                    when (state) {
+                        TxState.SUCCESS, TxState.PENDING -> OK
+                        TxState.FAILED -> DECLINED
+                        TxState.CANCELED -> if (errorCode == PaymentService.NOT_SENT) UNSENT else REFUSED
+                        TxState.UNKNOWN, TxState.SENDING -> UNKNOWN
+                        TxState.REVIEW -> REVIEW
+                    }
                 }
         }
     }

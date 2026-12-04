@@ -26,15 +26,23 @@ class PluginMetricsTest {
     ) : MetricRegistry {
         val counters = ConcurrentHashMap<String, AtomicLong>()
 
+        /** From now on every bound counter throws, as a registry that broke after the plugin's start. */
+        @Volatile
+        var broken = false
+
         override fun counter(name: String): Counter {
             if (failing) throw IllegalStateException("registry down")
             val value = counters.computeIfAbsent(name) { AtomicLong() }
             return object : Counter {
                 override fun inc(n: Long) {
+                    check(!broken) { "registry broke" }
                     value.addAndGet(n)
                 }
 
-                override fun getCount(): Long = value.get()
+                override fun getCount(): Long {
+                    check(!broken) { "registry broke" }
+                    return value.get()
+                }
             }
         }
 
@@ -193,6 +201,24 @@ class PluginMetricsTest {
     }
 
     @Test
+    fun `a registry that breaks after binding never reaches the caller, and the values stay right`() {
+        val registry = FakeRegistry()
+        val metrics = PluginMetrics()
+        metrics.bind(registry)
+        metrics.signatureFailed.incrementAndGet()
+        registry.broken = true
+
+        metrics.signatureFailed.incrementAndGet()
+        metrics.holdsNearExpiry.set(7)
+        metrics.countCall(TransactionType.VOID, Outcome.OK)
+        metrics.reconcileAlive(Instant.now())
+
+        assertThat(metrics.signatureFailed.get()).isEqualTo(2)
+        assertThat(metrics.holdsNearExpiry.get()).isEqualTo(7)
+        assertThat(metrics.snapshot()["calls"]).isEqualTo(mapOf("void.ok" to 1L))
+    }
+
+    @Test
     fun `every row state maps to one call outcome`() {
         assertThat(Outcome.of(TxState.SUCCESS, null)).isEqualTo(Outcome.OK)
         assertThat(Outcome.of(TxState.PENDING, null)).isEqualTo(Outcome.OK)
@@ -202,5 +228,9 @@ class PluginMetricsTest {
         assertThat(Outcome.of(TxState.UNKNOWN, PaymentService.OUTCOME_UNKNOWN)).isEqualTo(Outcome.UNKNOWN)
         assertThat(Outcome.of(TxState.SENDING, null)).isEqualTo(Outcome.UNKNOWN)
         assertThat(Outcome.of(TxState.REVIEW, null)).isEqualTo(Outcome.REVIEW)
+        // a failure inside the plugin is ERROR whatever the row was set to
+        assertThat(
+            Outcome.of(TxState.UNKNOWN, PaymentService.OUTCOME_UNKNOWN, unexpected = true),
+        ).isEqualTo(Outcome.ERROR)
     }
 }

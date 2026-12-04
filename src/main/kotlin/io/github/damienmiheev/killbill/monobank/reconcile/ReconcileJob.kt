@@ -22,6 +22,7 @@ import io.github.damienmiheev.killbill.monobank.mono.MonobankClients
 import io.github.damienmiheev.monobank.acquiring.MonobankAcquiring
 import io.github.damienmiheev.monobank.acquiring.common.InvoiceStatus
 import io.github.damienmiheev.monobank.core.MonobankApiException
+import io.github.damienmiheev.monobank.core.MonobankAuthException
 import io.github.damienmiheev.monobank.core.MonobankException
 import io.github.damienmiheev.monobank.core.RequestOutcome
 import org.killbill.billing.payment.api.TransactionType
@@ -62,6 +63,8 @@ class ReconcileJob(
     private val lastStatementCall = ConcurrentHashMap<UUID, Instant>()
 
     fun start() {
+        // The values the registry serves are right from the plugin's start, not only after the first full run.
+        executor.execute(::refreshValues)
         executor.scheduleWithFixedDelay(
             ::runSafely,
             settings.reconcileIntervalSeconds,
@@ -90,7 +93,8 @@ class ReconcileJob(
         }
     }
 
-    private fun runSafely() {
+    /** A run that never throws; a failure is counted and logged (internal for tests). */
+    internal fun runSafely() {
         try {
             runOnce()
         } catch (e: Throwable) {
@@ -113,6 +117,10 @@ class ReconcileJob(
             try {
                 reconcile(row)
             } catch (e: MonobankException) {
+                if (e is MonobankAuthException) {
+                    metrics.merchantTokenRefused.incrementAndGet()
+                    LOG.error("monobank refused the merchant token (403) reading transaction {}", row.transactionId)
+                }
                 LOG.info("monobank unavailable for transaction {} ({}); retried later", row.transactionId, e.outcome)
                 transactions.reschedule(row.recordId, now().plus(MIN_AGE))
             } catch (e: Exception) {
@@ -127,12 +135,21 @@ class ReconcileJob(
             pollCard(pm.tenantId, pm.sourceInvoiceId!!)
         }
         resolveReviews()
-        metrics.holdsNearExpiry.set(transactions.holdsOlderThan(now().minus(HOLD_WARNING_AGE)))
-        val at = now()
-        metrics.openRows(transactions.openRows(), at)
         cards.retryRemovals(BATCH, ::heartbeat)
         notifications.prune(now().minus(NOTIFICATION_RETENTION))
+        refreshValues()
         heartbeat()
+    }
+
+    /** Open rows and holds for the metrics (design A11); reporting only, so a failure here stops nothing else. */
+    @Suppress("TooGenericExceptionCaught")
+    private fun refreshValues() {
+        try {
+            metrics.holdsNearExpiry.set(transactions.holdsOlderThan(now().minus(HOLD_WARNING_AGE)))
+            metrics.openRows(transactions.openRows(), now())
+        } catch (e: Exception) {
+            LOG.warn("Could not read open rows for the metrics; the last values stay", e)
+        }
     }
 
     /** The health check's sign of life, set as the run goes: a long run over slow monobank answers is no stall. */

@@ -149,7 +149,7 @@ also reports whether that tenant's settings are valid. It is unhealthy when the 
 tenant's settings are invalid, or the reconcile job has not run for three intervals (at least 90 s) and a minute. The counters an operator alerts
 on (`stateConflict`, `unexpectedReversal`, `amountMismatch`, `unknownClosed`, `signatureFailed`, `pubkeyRefreshFailed`,
 `merchantTokenRefused`, `reconcileRunFailed`, `reconcileRowFailed`, `holdsNearExpiry`, `operationStale`, `basketFallback`,
-`calls`, `open`, `openOldestAgeSeconds`) are shown only to authenticated Kill Bill callers. It never calls monobank and
+`calls`, `open`, `openOldestAgeSeconds`, `reconcileIntervalSeconds`) are shown only to authenticated Kill Bill callers. It never calls monobank and
 never returns secrets.
 
 ## Metrics

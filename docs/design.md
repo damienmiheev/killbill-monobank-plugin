@@ -407,22 +407,22 @@ values where they were (its `reconcile_last_run_seconds` stops moving).
 |---|---|---|
 | `calls.<operation>.<outcome>` | grows | Each money call to monobank. `operation`: `purchase`, `authorize`, `capture`, `void`, `refund`. `outcome`: `ok` (SUCCESS or PENDING), `declined` (FAILED), `refused` (CANCELED, monobank refused), `unsent` (CANCELED, not sent), `unknown` (UNKNOWN: it may have reached monobank, e.g. a timeout), `review`, `error` (an unexpected failure in the plugin). The outcome is monobank's answer, also when storing it then failed. Codes are not part of the name; they are on the row. |
 | `events.webhook_signature_failed` | grows | A webhook whose `X-Sign` did not verify (refused with 401). |
-| `events.pubkey_refresh_failed` | grows | monobank's webhook key could not be read again (a webhook's check, or `GET /pubkey?refresh=true`); logged at WARN. One after a key rotation is expected. |
+| `events.pubkey_refresh_failed` | grows | monobank's webhook key could not be read (a webhook's check, or `GET /pubkey?refresh=true`): monobank unreachable or answering errors; logged at WARN. A key rotation alone normally counts nothing: a check that fails re-reads the key first. |
 | `events.merchant_token_refused` | grows | monobank answered 403 to the merchant token. |
 | `events.state_conflict`, `events.unexpected_reversal`, `events.amount_mismatch`, `events.unknown_closed`, `events.operation_stale` | grows | The A4/A6 anomalies. |
 | `events.basket_fallback` | grows | Invoice charges sent with the default item because the invoice's item couldn't be built (A5). |
 | `events.reconcile_run_failed`, `events.reconcile_row_failed` | grows | A reconcile run that threw; a row it could not handle for an unexpected reason. |
 | `open.<state>` | value | Rows in `sending`, `pending`, `unknown`, `review` (every tenant), as of the last reconcile run. |
-| `open_oldest_age_seconds.<state>` | value | Age of the oldest such row at that run (Kill Bill's clock); 0 when none. |
+| `open_oldest_age_seconds.<state>` | value | Age since creation of the oldest row now in that state, at that run (Kill Bill's clock); 0 when none. |
 | `holds_near_expiry` | value | Successful holds old enough to near monobank's expiry and not captured or voided. |
 | `reconcile_last_run_seconds` | value | Unix time (wall clock) of the job's last sign of life (each run's start and each row); the plugin's start until the first run. |
 | `reconcile_interval_seconds` | value | The configured interval. |
 
 The health check's own stall rule (unhealthy after three intervals plus a minute) keeps Kill Bill's clock.
 
-Alerts an operator should wire (Seqra's: seqra-ops `grafana/rules.json`):
+Alerts an operator should wire:
 - any increase of `events.*` (signature failures, key refresh, token refused, the anomalies, failed runs);
-- any UNKNOWN, REVIEW or SENDING row older than 1 hour;
+- any UNKNOWN, REVIEW or SENDING row created over an hour ago;
 - any hold near expiry;
 - `reconcile_last_run_seconds` older than twice the interval plus a minute (the job stopped);
 - calls with outcome `error`, or several `unsent`/`unknown` within 15 minutes;
