@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-04
+
 ### Added
 
 - The plugin's values are in Kill Bill's metrics registry (`/1.0/metrics`, and Prometheus with Kill Bill's Prometheus bundle) under `killbill_monobank.`: money calls by operation and outcome, webhook signature failures, key refresh failures, a refused merchant token, the anomaly counters, failed reconcile runs and rows, open rows and the oldest one's age by state, holds near expiry, the reconcile job's last run and interval (design A11). All are registry counters, created at 0 when the plugin starts.
@@ -95,7 +97,8 @@ failed at signing and at the Central Portal's validation.)
   the payment control plugins so invoices are paid, the cancel and public-key routes, and a reconcile job.
 - Encrypted card tokens bound to their payment method, removal at monobank on delete.
 
-[Unreleased]: https://github.com/damienmiheev/killbill-monobank-plugin/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/damienmiheev/killbill-monobank-plugin/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/damienmiheev/killbill-monobank-plugin/releases/tag/v0.1.8
 [0.1.7]: https://github.com/damienmiheev/killbill-monobank-plugin/releases/tag/v0.1.7
 [0.1.6]: https://github.com/damienmiheev/killbill-monobank-plugin/releases/tag/v0.1.6
 [0.1.4]: https://github.com/damienmiheev/killbill-monobank-plugin/releases/tag/v0.1.4
