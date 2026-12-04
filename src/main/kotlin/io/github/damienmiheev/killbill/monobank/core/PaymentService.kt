@@ -769,6 +769,7 @@ class PaymentService(
     ): TxRow {
         val started = System.nanoTime()
         var from = TxState.OPEN
+        var unexpected = false
         val result =
             try {
                 block().also { metrics.lastMonobankCall.set(now()) }
@@ -780,9 +781,14 @@ class PaymentService(
             } catch (e: Exception) {
                 // A bug or an answer the plugin could not read: the request may have reached monobank.
                 LOG.error("Unexpected failure calling monobank for transaction {}", row.transactionId, e)
+                unexpected = true
                 from = setOf(TxState.SENDING)
                 TxChange(TxState.UNKNOWN, errorCode = OUTCOME_UNKNOWN, nextCheckAt = now().plus(FIRST_CHECK))
             }
+        metrics.countCall(
+            row.type,
+            if (unexpected) PluginMetrics.Outcome.ERROR else PluginMetrics.Outcome.of(result.state, result.errorCode),
+        )
         // Kill Bill gives up on a plugin call after 30 s and keeps it UNKNOWN: then it has not learnt this answer.
         val inTime = Duration.ofNanos(System.nanoTime() - started) < ANSWER_BUDGET
         val change = if (inTime) result else result.copy(settled = false)
@@ -822,6 +828,7 @@ class PaymentService(
                 val code = api?.errorCode ?: REJECTED
                 val decline = code in DECLINE_CODES
                 if (e is MonobankAuthException) {
+                    metrics.merchantTokenRefused.incrementAndGet()
                     LOG.error(
                         "monobank refused the merchant token (403): check the tenant's settings",
                     )

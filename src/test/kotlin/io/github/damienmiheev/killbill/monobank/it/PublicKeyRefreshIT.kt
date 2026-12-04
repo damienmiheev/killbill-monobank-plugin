@@ -85,9 +85,10 @@ class PublicKeyRefreshIT {
 
     @Test
     @Order(3)
-    fun `refresh answers 503 when monobank's key can't be re-read`() {
+    fun `refresh answers 503 when monobank's key can't be re-read, and the failure is counted`() {
         val tenant = stack.moneyTenant()
         assertThat(stack.get(PUBKEY, tenant).status).isEqualTo(200)
+        val before = refreshFailures()
         Thread.sleep(REFRESH_INTERVAL_MILLIS)
         fake.pause()
         try {
@@ -96,7 +97,19 @@ class PublicKeyRefreshIT {
         } finally {
             fake.resume()
         }
+        assertThat(refreshFailures()).isEqualTo(before + 1)
+        assertThat(stack.killbillLogs()).contains("monobank's webhook key could not be re-read")
     }
+
+    /** In Kill Bill's metrics registry (design A11). */
+    private fun refreshFailures(): Long =
+        stack
+            .get("/1.0/metrics", auth = false)
+            .json()
+            .path("counters")
+            .path("killbill_monobank.events.pubkey_refresh_failed")
+            .path("count")
+            .asLong()
 
     private fun key(response: KillBillStack.Response): String {
         assertThat(response.status).describedAs(response.body).isEqualTo(200)

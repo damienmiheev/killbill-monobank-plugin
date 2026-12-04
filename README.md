@@ -147,9 +147,19 @@ Routes under `/plugins/killbill-monobank/`:
 `GET /plugins/killbill-monobank/healthcheck` (and Kill Bill's `/1.0/healthcheck`). With tenant API key headers it
 also reports whether that tenant's settings are valid. It is unhealthy when the database or schema is missing, the
 tenant's settings are invalid, or the reconcile job has not run for three intervals (at least 90 s) and a minute. The counters an operator alerts
-on (`stateConflict`, `unexpectedReversal`, `amountMismatch`, `unknownClosed`, `signatureFailed`, `holdsNearExpiry`,
-`operationStale`)
-are shown only to authenticated Kill Bill callers. It never calls monobank and never returns secrets.
+on (`stateConflict`, `unexpectedReversal`, `amountMismatch`, `unknownClosed`, `signatureFailed`, `pubkeyRefreshFailed`,
+`merchantTokenRefused`, `reconcileRunFailed`, `reconcileRowFailed`, `holdsNearExpiry`, `operationStale`, `basketFallback`,
+`calls`, `open`, `openOldestAgeSeconds`) are shown only to authenticated Kill Bill callers. It never calls monobank and
+never returns secrets.
+
+## Metrics
+
+The same values are in Kill Bill's metrics registry (`/1.0/metrics`) under `killbill_monobank.` from the plugin's start:
+calls by operation and outcome, the events above, open rows and the oldest one's age by state, holds near expiry, the
+reconcile job's last run and interval. With Kill Bill's Prometheus bundle
+(`org.kill-bill.billing:killbill-platform-osgi-bundles-prometheus`, the platform's version, in
+`bundles/platform/`) they are served in Prometheus format at `/plugins/killbill-prometheus`, which answers without
+credentials: keep it off the network or gate it. Names, meanings and the alerts to wire: [design A11](docs/design.md).
 
 ## Payments that need an operator
 

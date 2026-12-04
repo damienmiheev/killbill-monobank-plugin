@@ -76,6 +76,8 @@ class MonobankActivator : KillbillActivatorBase() {
         val cipher = CardTokenCipher(settings.cardKeys, settings.currentCardKeyId, settings.tokenHmacKey)
         val clients = MonobankClients(settings)
         val metrics = PluginMetrics()
+        metrics.reconcileIntervalSeconds.set(settings.reconcileIntervalSeconds)
+        bindMetrics(metrics)
         val invoices = KillBillInvoiceReader(killbillAPI) { clock.clock.utcNow }
         val payments = PaymentService(transactions, paymentMethods, clients, tenants, cipher, metrics, now, invoices)
         val cards = CardService(paymentMethods, clients, tenants, cipher)
@@ -136,10 +138,26 @@ class MonobankActivator : KillbillActivatorBase() {
                 tenants,
                 clients,
                 killbillAPI.securityApi,
+                metrics,
             ) as HttpServlet,
         )
         job.start()
         LOG.info("monobank plugin started: {}", settings)
+    }
+
+    /** Kill Bill's metrics registry serves the plugin's values (design A11); without one they stay local. */
+    @Suppress("TooGenericExceptionCaught")
+    private fun bindMetrics(metrics: PluginMetrics) {
+        try {
+            metricRegistry?.metricRegistry?.let(metrics::bind)
+                ?: LOG.warn("Kill Bill has no metrics registry; the plugin's metrics are only in its health check")
+        } catch (e: RuntimeException) {
+            // the registry is reporting only: payments never depend on it
+            LOG.warn(
+                "Could not bind Kill Bill's metrics registry; the plugin's metrics are only in its health check",
+                e,
+            )
+        }
     }
 
     private fun tenantSettings(settings: SystemSettings): TenantSettingsProvider {

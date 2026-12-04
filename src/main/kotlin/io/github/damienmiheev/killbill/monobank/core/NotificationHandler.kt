@@ -103,6 +103,7 @@ class NotificationHandler(
             }
 
             VerificationResult.KEY_UNAVAILABLE -> {
+                metrics.pubkeyRefreshFailed.incrementAndGet()
                 LOG.warn(
                     "monobank's webhook key is unavailable; webhook for invoice {} will be retried",
                     logSafe(status.invoiceId),

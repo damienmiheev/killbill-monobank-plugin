@@ -95,6 +95,7 @@ class ReconcileJob(
             runOnce()
         } catch (e: Throwable) {
             // never let one failure stop the schedule (an Error is logged too, then the next run tries again)
+            metrics.reconcileRunFailed.incrementAndGet()
             LOG.error("Reconcile run failed; next run in {} s", settings.reconcileIntervalSeconds, e)
         }
     }
@@ -116,6 +117,7 @@ class ReconcileJob(
                 transactions.reschedule(row.recordId, now().plus(MIN_AGE))
             } catch (e: Exception) {
                 // one broken row must not stop the others; it is looked at again later, not in a tight loop
+                metrics.reconcileRowFailed.incrementAndGet()
                 LOG.error("Could not reconcile transaction {}", row.transactionId, e)
                 transactions.reschedule(row.recordId, now().plus(BROKEN_ROW_BACKOFF))
             }
@@ -126,13 +128,15 @@ class ReconcileJob(
         }
         resolveReviews()
         metrics.holdsNearExpiry.set(transactions.holdsOlderThan(now().minus(HOLD_WARNING_AGE)))
+        val at = now()
+        metrics.openRows(transactions.openRows(), at)
         cards.retryRemovals(BATCH, ::heartbeat)
         notifications.prune(now().minus(NOTIFICATION_RETENTION))
         heartbeat()
     }
 
     /** The health check's sign of life, set as the run goes: a long run over slow monobank answers is no stall. */
-    private fun heartbeat() = metrics.lastReconcileRun.set(now())
+    private fun heartbeat() = metrics.reconcileAlive(now())
 
     /** A row held for review is closed once an operator has fixed its Kill Bill transaction (design A11). */
     private fun resolveReviews() {
