@@ -33,6 +33,7 @@ import org.killbill.billing.tenant.api.TenantApiException
 import org.killbill.billing.util.callcontext.TenantContext
 import org.osgi.framework.BundleContext
 import org.slf4j.LoggerFactory
+import java.time.Instant
 import java.util.Hashtable
 import javax.servlet.Servlet
 import javax.servlet.http.HttpServlet
@@ -64,20 +65,14 @@ class MonobankActivator : KillbillActivatorBase() {
         val tenants = tenantSettings(settings)
         dispatcher.registerEventHandlers(tenants)
 
-        val now = {
-            clock.clock.utcNow
-                .toDate()
-                .toInstant()
-        }
+        val now = ::killBillNow
         val db = Db(dataSource.dataSource)
         val transactions = TransactionDao(db, now)
         val paymentMethods = PaymentMethodDao(db, now)
         val notificationDao = NotificationDao(db, now)
         val cipher = CardTokenCipher(settings.cardKeys, settings.currentCardKeyId, settings.tokenHmacKey)
         val clients = MonobankClients(settings)
-        val metrics = PluginMetrics()
-        metrics.reconcileIntervalSeconds.set(settings.reconcileIntervalSeconds)
-        bindMetrics(metrics)
+        val metrics = boundMetrics(settings)
         val invoices = KillBillInvoiceReader(killbillAPI) { clock.clock.utcNow }
         val payments = PaymentService(transactions, paymentMethods, clients, tenants, cipher, metrics, now, invoices)
         val cards = CardService(paymentMethods, clients, tenants, cipher)
@@ -147,7 +142,9 @@ class MonobankActivator : KillbillActivatorBase() {
 
     /** Kill Bill's metrics registry serves the plugin's values (design A11); without one they stay local. */
     @Suppress("TooGenericExceptionCaught")
-    private fun bindMetrics(metrics: PluginMetrics) {
+    private fun boundMetrics(settings: SystemSettings): PluginMetrics {
+        val metrics = PluginMetrics()
+        metrics.reconcileIntervalSeconds.set(settings.reconcileIntervalSeconds)
         try {
             metricRegistry?.metricRegistry?.let(metrics::bind)
                 ?: LOG.warn("Kill Bill has no metrics registry; the plugin's metrics are only in its health check")
@@ -158,7 +155,13 @@ class MonobankActivator : KillbillActivatorBase() {
                 e,
             )
         }
+        return metrics
     }
+
+    private fun killBillNow(): Instant =
+        clock.clock.utcNow
+            .toDate()
+            .toInstant()
 
     private fun tenantSettings(settings: SystemSettings): TenantSettingsProvider {
         val tenantApi = killbillAPI.tenantUserApi
