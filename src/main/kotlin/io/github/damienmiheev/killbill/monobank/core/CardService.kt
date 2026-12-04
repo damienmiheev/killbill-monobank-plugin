@@ -23,6 +23,7 @@ class CardService(
     private val clients: MonobankClients,
     private val tenants: TenantSettingsProvider,
     private val cipher: CardTokenCipher,
+    private val metrics: PluginMetrics,
 ) {
     /** A new payment method starts without a card: the card only ever comes from monobank's answer. */
     fun add(
@@ -81,6 +82,7 @@ class CardService(
             LOG.debug("Card of payment method {} was already gone at monobank", row.paymentMethodId, e)
             paymentMethods.forgetToken(row.paymentMethodId)
         } catch (e: MonobankException) {
+            metrics.monobankFailed(e)
             LOG.warn(
                 "Could not remove the card of payment method {} at monobank ({}); will retry",
                 row.paymentMethodId,

@@ -37,7 +37,6 @@ import io.github.damienmiheev.monobank.acquiring.invoice.InvoiceStatusResponse
 import io.github.damienmiheev.monobank.acquiring.invoice.PaymentResponse
 import io.github.damienmiheev.monobank.acquiring.wallet.WalletPaymentRequest
 import io.github.damienmiheev.monobank.core.MonobankApiException
-import io.github.damienmiheev.monobank.core.MonobankAuthException
 import io.github.damienmiheev.monobank.core.MonobankException
 import io.github.damienmiheev.monobank.core.MonobankNotFoundException
 import io.github.damienmiheev.monobank.core.RequestOutcome
@@ -383,6 +382,7 @@ class PaymentService(
         return try {
             client.invoices.status(invoiceId).errCode
         } catch (e: MonobankException) {
+            metrics.monobankFailed(e)
             LOG.info("Could not read the decline code of invoice {} ({})", invoiceId, e.outcome)
             null
         }
@@ -722,10 +722,12 @@ class PaymentService(
         try {
             client.invoices.remove(row.invoiceId!!)
         } catch (e: MonobankApiException) {
+            metrics.monobankFailed(e)
             if (e.outcome != RequestOutcome.REJECTED) return Cancellation.Unavailable("monobank did not answer")
             removed = false
             LOG.info("monobank refused to remove invoice {} ({}): it is paid or being paid", row.invoiceId, e.errorCode)
         } catch (e: MonobankException) {
+            metrics.monobankFailed(e)
             return Cancellation.Unavailable("monobank did not answer (${e.outcome})")
         }
         try {
@@ -744,6 +746,7 @@ class PaymentService(
                 ),
             )
         } catch (e: MonobankException) {
+            metrics.monobankFailed(e)
             return Cancellation.Unavailable("monobank did not answer (${e.outcome})")
         }
         return outcomeOf(transactions.findByRecord(row.recordId)!!)
@@ -769,10 +772,12 @@ class PaymentService(
     ): TxRow {
         val started = System.nanoTime()
         var from = TxState.OPEN
+        var unexpected = false
         val result =
             try {
                 block().also { metrics.lastMonobankCall.set(now()) }
             } catch (e: MonobankException) {
+                metrics.monobankFailed(e)
                 if (e is MonobankApiException && e.outcome == RequestOutcome.REJECTED) onRejected(e)
                 // A webhook may have moved the row on while the call ran: a failure never overwrites it.
                 from = setOf(TxState.SENDING)
@@ -780,9 +785,11 @@ class PaymentService(
             } catch (e: Exception) {
                 // A bug or an answer the plugin could not read: the request may have reached monobank.
                 LOG.error("Unexpected failure calling monobank for transaction {}", row.transactionId, e)
+                unexpected = true
                 from = setOf(TxState.SENDING)
                 TxChange(TxState.UNKNOWN, errorCode = OUTCOME_UNKNOWN, nextCheckAt = now().plus(FIRST_CHECK))
             }
+        metrics.countCall(row.type, PluginMetrics.Outcome.of(result.state, result.errorCode, unexpected))
         // Kill Bill gives up on a plugin call after 30 s and keeps it UNKNOWN: then it has not learnt this answer.
         val inTime = Duration.ofNanos(System.nanoTime() - started) < ANSWER_BUDGET
         val change = if (inTime) result else result.copy(settled = false)
@@ -821,11 +828,6 @@ class PaymentService(
                 val api = e as? MonobankApiException
                 val code = api?.errorCode ?: REJECTED
                 val decline = code in DECLINE_CODES
-                if (e is MonobankAuthException) {
-                    LOG.error(
-                        "monobank refused the merchant token (403): check the tenant's settings",
-                    )
-                }
                 // monobank settles a partial capture for a while ("processing"); a refund in that window is refused
                 // with 1004 "order not finished" and nothing is refunded: CANCELED, so the caller simply retries.
                 // 1004 is monobank's generic "not found" too, so only that exact refusal of a refund is relabelled.
@@ -864,6 +866,7 @@ class PaymentService(
         try {
             apply(clients.forToken(settings.merchantToken).invoices.status(row.invoiceId), row.tenantId)
         } catch (e: MonobankException) {
+            metrics.monobankFailed(e)
             LOG.info("Could not refresh invoice {} from monobank: {}", row.invoiceId, e.outcome)
             return row
         } catch (e: Exception) {

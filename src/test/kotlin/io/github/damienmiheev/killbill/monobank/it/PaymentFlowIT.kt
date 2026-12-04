@@ -19,6 +19,7 @@ import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
 import java.time.Duration
+import java.time.Instant
 
 /**
  * Money moving through a real Kill Bill 0.24.22 with the bundle installed, against the SDK's fake monobank, driven
@@ -528,22 +529,48 @@ class PaymentFlowIT {
         ).isEqualTo("reversed")
     }
 
+    /** The plugin's counters in Kill Bill's metrics registry (design A11), by name without the prefix. */
+    private fun registry(): Map<String, Long> {
+        val counters = stack.get("/1.0/metrics", auth = false).json().path("counters")
+        return counters
+            .fieldNames()
+            .asSequence()
+            .filter { it.startsWith("killbill_monobank.") }
+            .associate { it.removePrefix("killbill_monobank.") to counters.path(it).path("count").asLong() }
+    }
+
     @Test
-    fun `a forged webhook is ignored and changes nothing`() {
+    fun `a forged webhook is ignored, changes nothing, and is counted in Kill Bill's metrics registry`() {
         val tenant = stack.moneyTenant()
         val account = stack.createAccount(tenant)
         val pm = stack.addPaymentMethod(tenant, account)
+        val callsBefore = registry()["calls.purchase.ok"]
         val pending = stack.pay(tenant, account, pm, "PURCHASE", "33.00", properties = mapOf("hosted" to "true"))
         val paymentId = pending.path("paymentId").asText()
 
         val invoiceId = stack.payment(tenant, paymentId, withPluginInfo = true).prop("invoiceId")!!
         val failedBefore = counters().path("signatureFailed").asLong()
+        val registryBefore = registry()
         fake.corruptNextWebhookSignatures(10) { it.invoiceId == invoiceId }
         fake.payInvoice(invoiceId)
         val delivered = fake.awaitWebhooks(invoiceId, 1, Duration.ofSeconds(10))
         assertThat(delivered).isNotEmpty
-        assertThat(counters().path("signatureFailed").asLong()).isGreaterThan(failedBefore)
+        val failedNow = counters().path("signatureFailed").asLong()
+        assertThat(failedNow).isGreaterThan(failedBefore)
         assertThat(stack.payment(tenant, paymentId).status()).isEqualTo("PENDING")
+
+        // Counted in Kill Bill's registry, every name created at the plugin's start.
+        val after = registry()
+        assertThat(callsBefore).isNotNull()
+        assertThat(after.getValue("calls.purchase.ok")).isGreaterThan(callsBefore!!)
+        assertThat(after.getValue("events.webhook_signature_failed"))
+            .isGreaterThan(registryBefore.getValue("events.webhook_signature_failed"))
+        assertThat(
+            after.keys,
+        ).contains("events.pubkey_refresh_failed", "open.unknown", "open_oldest_age_seconds.review")
+        assertThat(after.getValue("reconcile_interval_seconds")).isPositive()
+        assertThat(after.getValue("reconcile_last_run_seconds"))
+            .isBetween(Instant.now().epochSecond - 120, Instant.now().epochSecond + 5)
     }
 
     @Test

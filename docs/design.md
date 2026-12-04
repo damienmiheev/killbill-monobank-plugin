@@ -392,20 +392,41 @@ There is no global fallback token. A tenant without valid config can't make paym
 
 ## A11. Observability
 
-Counters and gauges go into Kill Bill's metrics registry (`/1.0/metrics`):
-- calls by operation and outcome;
-- `unknown_open` and `pending_open` by age;
-- `notification_signature_failed`;
-- `state_conflict`, `unexpected_reversal`, `review_open`, `unknown_closed`, `hold_near_expiry`;
-- the reconcile job's last run;
-- `basketFallback`: invoice charges sent with the default item because the invoice's item couldn't be built (A5); in the health check's counters.
+`PluginMetrics` holds every value; the detailed health check (`/healthcheck` with Kill Bill credentials) shows them
+under `counters`, and from the plugin's start they are served from Kill Bill's metrics registry (`/1.0/metrics`; in
+Prometheus format with Kill Bill's `killbill-platform-osgi-bundles-prometheus` bundle at `/plugins/killbill-prometheus`).
+Every registry name starts with `killbill_monobank.` (Prometheus: `killbill_monobank_…`, `.` becomes `_`).
+
+Kill Bill 0.24 registers a plugin's *gauge* only when it is first read and can't *remove* a plugin's metric, so after a
+plugin restart an old gauge would keep answering. Every value is therefore a registry **counter**: monotonic ones only
+grow; the others are moved to their new value. Every name is created at 0 when the plugin starts, so a first event is an
+increase of an existing series. A restarted plugin keeps counting on the same counters; a stopped one leaves its
+values where they were (its `reconcile_last_run_seconds` stops moving).
+
+| Name | Kind | Meaning |
+|---|---|---|
+| `calls.<operation>.<outcome>` | grows | Each money call to monobank. `operation`: `purchase`, `authorize`, `capture`, `void`, `refund`. `outcome`: `ok` (SUCCESS or PENDING), `declined` (FAILED), `refused` (CANCELED, monobank refused), `unsent` (CANCELED, not sent), `unknown` (UNKNOWN: it may have reached monobank, e.g. a timeout), `review`, `error` (an unexpected failure in the plugin). The outcome is monobank's answer, also when storing it then failed. Codes are not part of the name; they are on the row. |
+| `events.webhook_signature_failed` | grows | A webhook whose `X-Sign` did not verify (refused with 401). |
+| `events.pubkey_refresh_failed` | grows | monobank's webhook key could not be read (a webhook's check, or `GET /pubkey?refresh=true`): monobank unreachable or answering errors; logged at WARN. A key rotation alone normally counts nothing: a check that fails re-reads the key first. |
+| `events.merchant_token_refused` | grows | monobank answered 403 to the merchant token. |
+| `events.state_conflict`, `events.unexpected_reversal`, `events.amount_mismatch`, `events.unknown_closed`, `events.operation_stale` | grows | The A4/A6 anomalies. |
+| `events.basket_fallback` | grows | Invoice charges sent with the default item because the invoice's item couldn't be built (A5). |
+| `events.reconcile_run_failed`, `events.reconcile_row_failed` | grows | A reconcile run that threw; a row it could not handle for an unexpected reason. |
+| `open.<state>` | value | Rows in `sending`, `pending`, `unknown`, `review` (every tenant), as of the last reconcile run. |
+| `open_oldest_age_seconds.<state>` | value | Age since creation of the oldest row now in that state, at that run (Kill Bill's clock); 0 when none. |
+| `holds_near_expiry` | value | Successful holds old enough to near monobank's expiry and not captured or voided. |
+| `reconcile_last_run_seconds` | value | Unix time (wall clock) of the job's last sign of life (each run's start and each row); the plugin's start until the first run. |
+| `reconcile_interval_seconds` | value | The configured interval. |
+
+The health check's own stall rule (unhealthy after three intervals plus a minute) keeps Kill Bill's clock.
 
 Alerts an operator should wire:
-- any UNKNOWN or REVIEW older than 1 hour;
-- any `state_conflict`, `unexpected_reversal` or `unknown_closed`;
-- signature failures above zero for 15 minutes;
-- the reconcile job not having run for 15 minutes;
-- any `basketFallback` (a merchant expecting invoice items got the default one).
+- any increase of `events.*` (signature failures, key refresh, token refused, the anomalies, failed runs);
+- any UNKNOWN, REVIEW or SENDING row created over an hour ago;
+- any hold near expiry;
+- `reconcile_last_run_seconds` older than twice the interval plus a minute (the job stopped);
+- calls with outcome `error`, or several `unsent`/`unknown` within 15 minutes;
+- the plugin's metrics missing altogether (the plugin never started, Kill Bill down, or the scrape refused).
 
 ## A12. Tests
 

@@ -9,6 +9,7 @@ import io.github.damienmiheev.killbill.monobank.config.TenantSettings
 import io.github.damienmiheev.killbill.monobank.config.TenantSettingsProvider
 import io.github.damienmiheev.killbill.monobank.core.NotificationHandler
 import io.github.damienmiheev.killbill.monobank.core.PaymentService
+import io.github.damienmiheev.killbill.monobank.core.PluginMetrics
 import io.github.damienmiheev.killbill.monobank.db.TxRow
 import io.github.damienmiheev.killbill.monobank.health.MonobankHealthcheck
 import io.github.damienmiheev.killbill.monobank.mono.MonobankClients
@@ -39,6 +40,7 @@ class PluginServlet(
     private val tenants: TenantSettingsProvider,
     private val clients: MonobankClients,
     private val security: SecurityApi,
+    private val metrics: PluginMetrics,
 ) : HttpServlet() {
     override fun doGet(
         req: HttpServletRequest,
@@ -135,7 +137,12 @@ class PluginServlet(
         val webhooks = clients.forToken(settings.merchantToken).webhooks
         val key =
             if (refresh == "true") {
-                webhooks.refreshPublicKey().takeUnless { it.isUnavailable }?.key
+                val refreshed = webhooks.refreshPublicKey()
+                if (refreshed.isUnavailable) {
+                    metrics.pubkeyRefreshFailed.incrementAndGet()
+                    LOG.warn("monobank's webhook key could not be re-read (refresh=true); answered 503")
+                }
+                refreshed.takeUnless { it.isUnavailable }?.key
             } else {
                 webhooks.currentPublicKey()
             } ?: return json(

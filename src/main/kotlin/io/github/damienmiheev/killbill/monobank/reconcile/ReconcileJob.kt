@@ -62,6 +62,8 @@ class ReconcileJob(
     private val lastStatementCall = ConcurrentHashMap<UUID, Instant>()
 
     fun start() {
+        // The values the registry serves are right from the plugin's start, not only after the first full run.
+        executor.execute(::refreshValues)
         executor.scheduleWithFixedDelay(
             ::runSafely,
             settings.reconcileIntervalSeconds,
@@ -90,11 +92,13 @@ class ReconcileJob(
         }
     }
 
-    private fun runSafely() {
+    /** A run that never throws; a failure is counted and logged (internal for tests). */
+    internal fun runSafely() {
         try {
             runOnce()
         } catch (e: Throwable) {
             // never let one failure stop the schedule (an Error is logged too, then the next run tries again)
+            metrics.reconcileRunFailed.incrementAndGet()
             LOG.error("Reconcile run failed; next run in {} s", settings.reconcileIntervalSeconds, e)
         }
     }
@@ -112,10 +116,12 @@ class ReconcileJob(
             try {
                 reconcile(row)
             } catch (e: MonobankException) {
+                metrics.monobankFailed(e)
                 LOG.info("monobank unavailable for transaction {} ({}); retried later", row.transactionId, e.outcome)
                 transactions.reschedule(row.recordId, now().plus(MIN_AGE))
             } catch (e: Exception) {
                 // one broken row must not stop the others; it is looked at again later, not in a tight loop
+                metrics.reconcileRowFailed.incrementAndGet()
                 LOG.error("Could not reconcile transaction {}", row.transactionId, e)
                 transactions.reschedule(row.recordId, now().plus(BROKEN_ROW_BACKOFF))
             }
@@ -125,14 +131,27 @@ class ReconcileJob(
             pollCard(pm.tenantId, pm.sourceInvoiceId!!)
         }
         resolveReviews()
-        metrics.holdsNearExpiry.set(transactions.holdsOlderThan(now().minus(HOLD_WARNING_AGE)))
         cards.retryRemovals(BATCH, ::heartbeat)
         notifications.prune(now().minus(NOTIFICATION_RETENTION))
+        refreshValues()
         heartbeat()
     }
 
+    /** Open rows and holds for the metrics (design A11); reporting only, so a failure here stops nothing else. */
+    @Suppress("TooGenericExceptionCaught")
+    private fun refreshValues() {
+        try {
+            metrics.holdsNearExpiry.set(transactions.holdsOlderThan(now().minus(HOLD_WARNING_AGE)))
+            metrics.openRows(transactions.openRows(), now())
+        } catch (e: Exception) {
+            // counted as a failed run, so the alerts that read these values don't go silent unnoticed
+            metrics.reconcileRunFailed.incrementAndGet()
+            LOG.warn("Could not read open rows for the metrics; the last values stay", e)
+        }
+    }
+
     /** The health check's sign of life, set as the run goes: a long run over slow monobank answers is no stall. */
-    private fun heartbeat() = metrics.lastReconcileRun.set(now())
+    private fun heartbeat() = metrics.reconcileAlive(now())
 
     /** A row held for review is closed once an operator has fixed its Kill Bill transaction (design A11). */
     private fun resolveReviews() {
@@ -192,6 +211,7 @@ class ReconcileJob(
         try {
             client.invoices.remove(row.invoiceId!!)
         } catch (e: MonobankApiException) {
+            metrics.monobankFailed(e)
             if (e.outcome != RequestOutcome.REJECTED) throw e
             LOG.debug("monobank kept invoice {} (paid or being paid)", row.invoiceId, e)
         }
@@ -279,6 +299,7 @@ class ReconcileJob(
                 }
             }
         } catch (e: MonobankException) {
+            metrics.monobankFailed(e)
             LOG.info("Could not poll card invoice {} ({})", invoiceId, e.outcome)
         } catch (e: Exception) {
             LOG.error("Could not apply card invoice {}", invoiceId, e)

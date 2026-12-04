@@ -63,6 +63,7 @@ class NotificationHandler(
             try {
                 WebhookParser.parse(body)
             } catch (e: MonobankException) {
+                metrics.monobankFailed(e)
                 LOG.info("Ignored a webhook that is not an invoice status ({})", e.javaClass.simpleName)
                 return Result.IGNORED
             }
@@ -103,6 +104,7 @@ class NotificationHandler(
             }
 
             VerificationResult.KEY_UNAVAILABLE -> {
+                metrics.pubkeyRefreshFailed.incrementAndGet()
                 LOG.warn(
                     "monobank's webhook key is unavailable; webhook for invoice {} will be retried",
                     logSafe(status.invoiceId),

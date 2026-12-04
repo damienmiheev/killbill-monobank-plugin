@@ -337,13 +337,20 @@ class TransactionDao(
             ) { it.getLong(1) }
             .single()
 
-    fun countOpen(): Map<TxState, Long> =
+    /** Open rows of every tenant by state: how many, and when the oldest was created (design A11). */
+    fun openRows(): Map<TxState, Pair<Long, Instant?>> =
         db
             .query(
-                "select state, count(*) from monobank_transactions " +
-                    "where state in ('PENDING', 'UNKNOWN', 'REVIEW', 'SENDING') group by state",
+                // Two halves, each on its partial index (monobank_transactions_open_idx, _review_idx).
+                """
+                select state, count(*), min(created_at) as oldest from monobank_transactions
+                where state in ('SENDING', 'PENDING', 'UNKNOWN') group by state
+                union all
+                select state, count(*), min(created_at) as oldest from monobank_transactions
+                where state = 'REVIEW' group by state
+                """.trimIndent(),
             ) {
-                TxState.valueOf(it.getString(1)) to it.getLong(2)
+                TxState.valueOf(it.getString(1)) to (it.getLong(2) to it.instant("oldest"))
             }.toMap()
 
     companion object {

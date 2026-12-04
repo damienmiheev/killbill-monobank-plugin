@@ -5,6 +5,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- The plugin's values are in Kill Bill's metrics registry (`/1.0/metrics`, and Prometheus with Kill Bill's Prometheus bundle) under `killbill_monobank.`: money calls by operation and outcome, webhook signature failures, key refresh failures, a refused merchant token, the anomaly counters, failed reconcile runs and rows, open rows and the oldest one's age by state, holds near expiry, the reconcile job's last run and interval (design A11). All are registry counters, created at 0 when the plugin starts.
+- A failed `GET /pubkey?refresh=true` is logged at WARN and counted (it was silent).
+- The detailed health check shows the new values too (`calls`, `open`, `openOldestAgeSeconds`, `pubkeyRefreshFailed`, `merchantTokenRefused`, `reconcileRunFailed`, `reconcileRowFailed`, `reconcileIntervalSeconds`).
+
 ## [0.1.7] - 2026-12-02
 
 ### Changed
