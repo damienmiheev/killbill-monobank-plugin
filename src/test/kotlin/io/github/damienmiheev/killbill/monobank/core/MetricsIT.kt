@@ -55,6 +55,26 @@ class MetricsIT : ServiceHarness() {
     }
 
     @Test
+    fun `a merchant token refused while the job reads a status is counted too`() {
+        // an UNKNOWN charge the job reads back from monobank once it is due
+        val (account, pm) = cardHolder()
+        fake.setWebhookDelivery(WebhookDelivery.MANUAL)
+        fake.injectFault(MonobankPaths.WALLET_PAYMENT, Fault.timeout())
+        val unknown = stored(payments.charge(op(TransactionType.PURCHASE, account, UUID.randomUUID(), pm, "4.50")))
+        fake.clearFaults()
+        assertThat(unknown.state).isEqualTo(TxState.UNKNOWN)
+        clock = clock.plus(Duration.ofMinutes(3))
+        val before = metrics.merchantTokenRefused.get()
+        fake.injectFault(MonobankPaths.ANY, Fault.response(403, """{"errCode":"FORBIDDEN","errText":"no"}"""))
+        try {
+            reconcile.runOnce()
+        } finally {
+            fake.clearFaults()
+        }
+        assertThat(metrics.merchantTokenRefused.get()).isGreaterThan(before)
+    }
+
+    @Test
     fun `each outcome of a call is counted under its operation`() {
         val (account, pm) = cardHolder()
         val before = calls()

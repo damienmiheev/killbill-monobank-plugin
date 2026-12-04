@@ -5,6 +5,8 @@
 package io.github.damienmiheev.killbill.monobank.core
 
 import io.github.damienmiheev.killbill.monobank.db.TxState
+import io.github.damienmiheev.monobank.core.MonobankAuthException
+import io.github.damienmiheev.monobank.core.MonobankException
 import org.killbill.billing.payment.api.TransactionType
 import org.killbill.commons.metrics.api.Counter
 import org.killbill.commons.metrics.api.MetricRegistry
@@ -168,6 +170,17 @@ class PluginMetrics(
         call(type.name.lowercase(), outcome).incrementAndGet()
     }
 
+    /**
+     * Every failed call to monobank passes here: a refused merchant token (403) is counted and logged, wherever it came
+     * from (a charge, a status read, a card removal, the webhook key).
+     */
+    fun monobankFailed(e: MonobankException) {
+        if (e is MonobankAuthException) {
+            merchantTokenRefused.incrementAndGet()
+            LOG.error("monobank refused the merchant token (403): check the tenant's settings")
+        }
+    }
+
     /** The reconcile job's sign of life: [lastReconcileRun] on Kill Bill's clock, the metric on the wall clock. */
     fun reconcileAlive(at: Instant) {
         lastReconcileRun.set(at)
@@ -199,7 +212,8 @@ class PluginMetrics(
             }
         }
         reconcileLastRunSeconds.set(wallSeconds()) // the start counts as alive until the first run
-        for (m in listOf(holdsNearExpiry, reconcileIntervalSeconds) + open.values + openOldest.values) m.set(m.local())
+        reconcileIntervalSeconds.set(reconcileIntervalSeconds.local())
+        // Open rows and holds keep the registry's last values until the job's first read at start (no false resolve).
     }
 
     /** A registry failure never reaches a payment or the job: logged once, the local value stays right. */

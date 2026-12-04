@@ -63,6 +63,7 @@ class NotificationHandler(
             try {
                 WebhookParser.parse(body)
             } catch (e: MonobankException) {
+                metrics.monobankFailed(e)
                 LOG.info("Ignored a webhook that is not an invoice status ({})", e.javaClass.simpleName)
                 return Result.IGNORED
             }

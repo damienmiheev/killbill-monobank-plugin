@@ -121,7 +121,7 @@ abstract class ServiceHarness {
             ) { tenant, account, id ->
                 invoiceReader(tenant, account, id)
             }
-        val cards = CardService(paymentMethods, clients, tenants, cipher)
+        val cards = CardService(paymentMethods, clients, tenants, cipher, metrics)
         val settler =
             object : TransactionSettler {
                 override fun settle(row: TxRow) {

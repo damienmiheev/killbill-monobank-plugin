@@ -22,7 +22,6 @@ import io.github.damienmiheev.killbill.monobank.mono.MonobankClients
 import io.github.damienmiheev.monobank.acquiring.MonobankAcquiring
 import io.github.damienmiheev.monobank.acquiring.common.InvoiceStatus
 import io.github.damienmiheev.monobank.core.MonobankApiException
-import io.github.damienmiheev.monobank.core.MonobankAuthException
 import io.github.damienmiheev.monobank.core.MonobankException
 import io.github.damienmiheev.monobank.core.RequestOutcome
 import org.killbill.billing.payment.api.TransactionType
@@ -117,10 +116,7 @@ class ReconcileJob(
             try {
                 reconcile(row)
             } catch (e: MonobankException) {
-                if (e is MonobankAuthException) {
-                    metrics.merchantTokenRefused.incrementAndGet()
-                    LOG.error("monobank refused the merchant token (403) reading transaction {}", row.transactionId)
-                }
+                metrics.monobankFailed(e)
                 LOG.info("monobank unavailable for transaction {} ({}); retried later", row.transactionId, e.outcome)
                 transactions.reschedule(row.recordId, now().plus(MIN_AGE))
             } catch (e: Exception) {
@@ -148,6 +144,8 @@ class ReconcileJob(
             metrics.holdsNearExpiry.set(transactions.holdsOlderThan(now().minus(HOLD_WARNING_AGE)))
             metrics.openRows(transactions.openRows(), now())
         } catch (e: Exception) {
+            // counted as a failed run, so the alerts that read these values don't go silent unnoticed
+            metrics.reconcileRunFailed.incrementAndGet()
             LOG.warn("Could not read open rows for the metrics; the last values stay", e)
         }
     }
@@ -213,6 +211,7 @@ class ReconcileJob(
         try {
             client.invoices.remove(row.invoiceId!!)
         } catch (e: MonobankApiException) {
+            metrics.monobankFailed(e)
             if (e.outcome != RequestOutcome.REJECTED) throw e
             LOG.debug("monobank kept invoice {} (paid or being paid)", row.invoiceId, e)
         }
@@ -300,6 +299,7 @@ class ReconcileJob(
                 }
             }
         } catch (e: MonobankException) {
+            metrics.monobankFailed(e)
             LOG.info("Could not poll card invoice {} ({})", invoiceId, e.outcome)
         } catch (e: Exception) {
             LOG.error("Could not apply card invoice {}", invoiceId, e)
