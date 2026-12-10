@@ -84,11 +84,8 @@
             true
             <!-- Kotlin is checked by the compiler (warnings are errors), ktlint and detekt -->
         </check.skip-spotbugs>
-        <detekt.version>
-            2.0.0-alpha.6
-            <!-- the only detekt line that analyses Kotlin 2.4 -->
-        </detekt.version>
-        <exec-maven-plugin.version>3.7.0</exec-maven-plugin.version>
+        <detekt.version>2.0.0-alpha.7</detekt.version>
+        <exec-maven-plugin.version>3.8.0</exec-maven-plugin.version>
         <it.excludedGroups>live</it.excludedGroups>
         <jackson-databind.version>
             2.23.0
@@ -180,7 +177,7 @@
             <!-- Live tests only: pays monobank's test payment pages with a test card. -->
             <groupId>com.microsoft.playwright</groupId>
             <artifactId>playwright</artifactId>
-            <version>1.65.0</version>
+            <version>1.65.2</version>
             <scope>test</scope>
         </dependency>
         <dependency>
