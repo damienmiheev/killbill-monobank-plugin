@@ -32,6 +32,9 @@ style:
     maxJumpCount: 2
   ThrowsCount:
     max: 3
+  StringShouldBeRawString:
+    # On by default since 2.0.0-alpha.7. Escapes stay: short JSON pieces, regexes and messages with line breaks.
+    active: false
 
 exceptions:
   TooGenericExceptionCaught:
