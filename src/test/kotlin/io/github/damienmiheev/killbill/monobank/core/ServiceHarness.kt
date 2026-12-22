@@ -63,6 +63,7 @@ abstract class ServiceHarness {
     protected lateinit var transactions: TransactionDao
     protected lateinit var paymentMethods: PaymentMethodDao
     protected lateinit var payments: PaymentService
+    protected lateinit var cards: CardService
 
     @Volatile
     protected lateinit var handler: NotificationHandler
@@ -121,7 +122,7 @@ abstract class ServiceHarness {
             ) { tenant, account, id ->
                 invoiceReader(tenant, account, id)
             }
-        val cards = CardService(paymentMethods, clients, tenants, cipher, metrics)
+        cards = CardService(paymentMethods, clients, tenants, cipher, metrics)
         val settler =
             object : TransactionSettler {
                 override fun settle(row: TxRow) {

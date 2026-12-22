@@ -266,6 +266,98 @@ class OperationsIT : ServiceHarness() {
     }
 
     @Test
+    fun `a card removal that may still wait for monobank's answer is left alone by the reconcile job`() {
+        val (account, pm) = cardHolder()
+        // where `delete` is while monobank has its call: the row is deleted, the token still there
+        paymentMethods.setStatus(pm, CardStatus.DELETED, setOf(CardStatus.ACTIVE))
+
+        reconcile.runOnce()
+        clock = clock.plus(Duration.ofSeconds(119))
+        reconcile.runOnce()
+        assertThat(removals(account)).isZero()
+
+        clock = clock.plus(Duration.ofSeconds(2))
+        reconcile.runOnce()
+        assertThat(removals(account)).isEqualTo(1)
+        assertThat(paymentMethods.find(pm)!!.tokenCiphertext).isNull()
+    }
+
+    @Test
+    fun `a card removal that failed is sent again by the job only, and by one node`() {
+        val (account, pm) = cardHolder()
+        failRemoval(pm, Fault.timeoutWithoutProcessing())
+        clock = clock.plus(Duration.ofMinutes(3))
+
+        cards.delete(pm) // Kill Bill deletes the method once more: the job may be at it
+        assertThat(removals(account)).isEqualTo(1)
+
+        val olderThan = clock.minus(Duration.ofMinutes(2))
+        // another node takes the row after this one has read it
+        cards.retryRemovals(olderThan, 100) { paymentMethods.claimRemoval(pm, olderThan) }
+        reconcile.runOnce()
+        assertThat(removals(account)).isEqualTo(1)
+
+        clock = clock.plus(Duration.ofMinutes(3))
+        reconcile.runOnce()
+        assertThat(removals(account)).isEqualTo(2)
+        assertThat(paymentMethods.find(pm)!!.tokenCiphertext).isNull()
+    }
+
+    @Test
+    fun `a card saved again before its failed removal is retried stays at monobank`() {
+        val (account, pm) = cardHolder()
+        failRemoval(pm, Fault.timeoutWithoutProcessing())
+        val deleted = paymentMethods.find(pm)!!
+        val again = UUID.randomUUID()
+        paymentMethods.add(tenantId, account, again)
+        paymentMethods.activate(
+            again,
+            deleted.tokenCiphertext!!,
+            deleted.tokenKeyId!!,
+            deleted.tokenHmac!!,
+            null,
+            null,
+            null,
+        )
+
+        clock = clock.plus(Duration.ofMinutes(3))
+        reconcile.runOnce()
+
+        assertThat(removals(account)).isEqualTo(1) // the failed one
+        assertThat(paymentMethods.find(pm)!!.tokenCiphertext).isNull()
+        assertThat(paymentMethods.find(again)!!.cardStatus).isEqualTo(CardStatus.ACTIVE)
+    }
+
+    @Test
+    fun `a card removed at monobank whose answer was lost is not asked for forever`() {
+        val (account, pm) = cardHolder()
+        failRemoval(pm, Fault.timeout())
+
+        clock = clock.plus(Duration.ofMinutes(3))
+        reconcile.runOnce() // monobank: 400 TOKEN_NOT_FOUND
+
+        assertThat(removals(account)).isEqualTo(2)
+        assertThat(paymentMethods.find(pm)!!.tokenCiphertext).isNull()
+    }
+
+    /** Deletes [pm] while monobank's answer is [fault], so its card is left for the job. */
+    private fun failRemoval(
+        pm: UUID,
+        fault: Fault,
+    ) {
+        fake.injectFault(MonobankPaths.WALLET_CARD, fault)
+        cards.delete(pm)
+        fake.clearFaults()
+        assertThat(paymentMethods.find(pm)!!.tokenCiphertext).isNotNull()
+    }
+
+    /** How many times monobank was asked to remove [account]'s one saved card. */
+    private fun removals(account: UUID): Int {
+        val token = fake.invoices().first { it.cardToken != null && it.walletId == account.toString() }.cardToken
+        return fake.requests().count { it.path == MonobankPaths.WALLET_CARD && it.query["cardToken"] == token }
+    }
+
+    @Test
     fun `two nodes reconciling at once give up an expired page once`() {
         val page = hostedPage()
         clock = clock.plus(Duration.ofHours(2))

@@ -5,6 +5,11 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- A deleted payment method's card was sometimes removed at monobank twice: the reconcile job retried a removal still waiting for monobank's answer. It now retries only removals older than any running call, on one node.
+- A removal that worked but whose answer was lost was retried on every run when monobank answers the repeat with `TOKEN_NOT_FOUND`; the card now counts as removed.
+
 ## [0.1.8] - 2026-12-04
 
 ### Added
