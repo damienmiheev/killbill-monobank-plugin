@@ -121,7 +121,7 @@
             io.github.damienmiheev.killbill.monobank.*
             <!-- the plugin and everything embedded stay private -->
         </osgi.private>
-        <postgresql.version>42.7.14</postgresql.version>
+        <postgresql.version>42.7.15</postgresql.version>
         <project.build.targetJdk>11</project.build.targetJdk>
         <slf4j-simple.version>2.0.20</slf4j-simple.version>
         <surefire.version>3.6.1</surefire.version>
