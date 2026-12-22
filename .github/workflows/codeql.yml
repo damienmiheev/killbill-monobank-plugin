@@ -31,7 +31,9 @@ jobs:
         with:
           distribution: temurin
           java-version: "21"
-          # No cache here: warm-cache.yml is the only writer of the Maven cache on main.
+          # Read-only: warm-cache.yml is the only writer of the Maven cache on main.
+          cache: maven
+          cache-read-only: true
 
       - uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
