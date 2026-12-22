@@ -244,7 +244,7 @@ Credit used by the invoice (CBA_ADJ), an earlier part payment, or a part payment
 ### Payment methods
 
 - **Details and lists** return the masked PAN, brand, country and card status as properties. `externalPaymentMethodId` is an opaque plugin ID, **never the token**.
-- **Delete** marks the row DELETED. The plugin then removes the card at monobank (`DELETE /wallet/card`), unless another live payment method has the same `card_token_hmac`. A failed remote delete is retried by the reconcile job.
+- **Delete** marks the row DELETED. The plugin then removes the card at monobank (`DELETE /wallet/card`), unless another live payment method has the same `card_token_hmac`. A failed remote delete is retried by the reconcile job once it is older than any call still waiting for its answer (2 minutes, or the read timeout plus 60 s if longer), and by one node only, so the job never repeats a delete that is still running. A card monobank no longer has (404, or `TOKEN_NOT_FOUND`) counts as removed.
 - **Making the saved card the account's default** is left to the caller (one Kill Bill call when it sees the payment succeed). That keeps the plugin's Kill Bill permissions to one (A7).
 
 ## A6. Settling, getPaymentInfo, the reconcile job

@@ -131,7 +131,7 @@ class ReconcileJob(
             pollCard(pm.tenantId, pm.sourceInvoiceId!!)
         }
         resolveReviews()
-        cards.retryRemovals(BATCH, ::heartbeat)
+        cards.retryRemovals(now().minus(maxOf(MIN_AGE, inFlight)), BATCH, ::heartbeat)
         notifications.prune(now().minus(NOTIFICATION_RETENTION))
         refreshValues()
         heartbeat()

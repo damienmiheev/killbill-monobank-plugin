@@ -170,15 +170,35 @@ class PaymentMethodDao(
             map = ::mapRow,
         )
 
-    /** Rows deleted locally whose token may still be at monobank. */
-    fun deletedWithToken(limit: Int): List<PmRow> =
+    /**
+     * Rows deleted locally whose token may still be at monobank, untouched since [olderThan]: a removal sent after it
+     * may still be waiting for monobank's answer.
+     */
+    fun deletedWithToken(
+        olderThan: Instant,
+        limit: Int,
+    ): List<PmRow> =
         db.query(
             "select * from monobank_payment_methods " +
-                "where card_status = 'DELETED' and card_token_ciphertext is not null " +
+                "where card_status = 'DELETED' and card_token_ciphertext is not null and updated_at <= ? " +
                 "order by updated_at limit ?",
+            olderThan,
             limit,
             map = ::mapRow,
         )
+
+    /** Takes a row of [deletedWithToken] for one more removal; false when another node took or finished it. */
+    fun claimRemoval(
+        paymentMethodId: UUID,
+        olderThan: Instant,
+    ): Boolean =
+        db.update(
+            "update monobank_payment_methods set updated_at = ? where kb_payment_method_id = ? " +
+                "and card_status = 'DELETED' and card_token_ciphertext is not null and updated_at <= ?",
+            now(),
+            paymentMethodId,
+            olderThan,
+        ) == 1
 
     /** Forgets the token once monobank has removed the card (or must not, because another method shares it). */
     fun forgetToken(paymentMethodId: UUID) {
