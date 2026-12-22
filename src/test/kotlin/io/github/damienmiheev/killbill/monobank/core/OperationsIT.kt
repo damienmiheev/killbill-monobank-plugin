@@ -292,8 +292,8 @@ class OperationsIT : ServiceHarness() {
         assertThat(removals(account)).isEqualTo(1)
 
         val olderThan = clock.minus(Duration.ofMinutes(2))
-        assertThat(paymentMethods.claimRemoval(pm, olderThan)).isTrue()
-        assertThat(paymentMethods.claimRemoval(pm, olderThan)).describedAs("another node").isFalse()
+        // another node takes the row after this one has read it
+        cards.retryRemovals(olderThan, 100) { paymentMethods.claimRemoval(pm, olderThan) }
         reconcile.runOnce()
         assertThat(removals(account)).isEqualTo(1)
 
