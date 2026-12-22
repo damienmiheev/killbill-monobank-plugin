@@ -84,7 +84,10 @@
             true
             <!-- Kotlin is checked by the compiler (warnings are errors), ktlint and detekt -->
         </check.skip-spotbugs>
-        <detekt.version>2.0.0-alpha.7</detekt.version>
+        <detekt.version>
+            2.0.0-alpha.7
+            <!-- detekt 2 is still alpha, but detekt 1 does not analyse Kotlin 2.4 -->
+        </detekt.version>
         <exec-maven-plugin.version>3.8.0</exec-maven-plugin.version>
         <it.excludedGroups>live</it.excludedGroups>
         <jackson-databind.version>
