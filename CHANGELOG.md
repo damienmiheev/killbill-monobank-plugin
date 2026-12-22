@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-23
+
 ### Fixed
 
 - A deleted payment method's card was sometimes removed at monobank twice: the reconcile job retried a removal still waiting for monobank's answer. It now retries only removals older than any running call, on one node.
@@ -102,7 +104,8 @@ failed at signing and at the Central Portal's validation.)
   the payment control plugins so invoices are paid, the cancel and public-key routes, and a reconcile job.
 - Encrypted card tokens bound to their payment method, removal at monobank on delete.
 
-[Unreleased]: https://github.com/damienmiheev/killbill-monobank-plugin/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/damienmiheev/killbill-monobank-plugin/compare/v0.1.9...HEAD
+[0.1.9]: https://github.com/damienmiheev/killbill-monobank-plugin/releases/tag/v0.1.9
 [0.1.8]: https://github.com/damienmiheev/killbill-monobank-plugin/releases/tag/v0.1.8
 [0.1.7]: https://github.com/damienmiheev/killbill-monobank-plugin/releases/tag/v0.1.7
 [0.1.6]: https://github.com/damienmiheev/killbill-monobank-plugin/releases/tag/v0.1.6
