@@ -8,6 +8,7 @@ import io.github.damienmiheev.killbill.monobank.config.SystemSettings
 import io.github.damienmiheev.killbill.monobank.config.TenantSettings
 import io.github.damienmiheev.killbill.monobank.config.TenantSettingsProvider
 import io.github.damienmiheev.killbill.monobank.core.CardService
+import io.github.damienmiheev.killbill.monobank.core.Converted
 import io.github.damienmiheev.killbill.monobank.core.PaymentService
 import io.github.damienmiheev.killbill.monobank.core.PluginMetrics
 import io.github.damienmiheev.killbill.monobank.core.TransactionSettler
@@ -23,6 +24,7 @@ import io.github.damienmiheev.monobank.acquiring.MonobankAcquiring
 import io.github.damienmiheev.monobank.acquiring.common.InvoiceStatus
 import io.github.damienmiheev.monobank.core.MonobankApiException
 import io.github.damienmiheev.monobank.core.MonobankException
+import io.github.damienmiheev.monobank.core.MonobankServerException
 import io.github.damienmiheev.monobank.core.RequestOutcome
 import org.killbill.billing.payment.api.TransactionType
 import org.slf4j.LoggerFactory
@@ -187,17 +189,19 @@ class ReconcileJob(
         client: MonobankAcquiring,
     ) {
         val attempted = row.attemptedAt ?: row.createdAt
-        val last = lastStatementCall[row.tenantId]
-        if (last != null && last.plusSeconds(settings.statementMinIntervalSeconds).isAfter(now())) {
-            // the statement was read moments ago: come back after the interval instead of filling every batch
-            transactions.reschedule(row.recordId, last.plusSeconds(settings.statementMinIntervalSeconds))
-            return
-        }
-        lastStatementCall[row.tenantId] = now()
+        if (!mayReadStatement(row)) return
         val found = client.merchant.findByReference(row.reference.toString(), attempted.minus(STATEMENT_LEAD))
         val item = found.firstOrNull()
         if (item != null) {
-            payments.apply(client.invoices.status(item.invoiceId), row.tenantId).toSettle.forEach(::settleQuietly)
+            applyStatus(row, item.invoiceId, client) {
+                // this run's statement is spent: keep the invoice, the next one settles the row (design A5)
+                val next = now().plusSeconds(settings.statementMinIntervalSeconds)
+                transactions.transition(
+                    row.recordId,
+                    TxState.OPEN,
+                    TxChange(TxState.UNKNOWN, invoiceId = item.invoiceId, nextCheckAt = next),
+                )
+            }
             return
         }
         closeOrRecheck(row, attempted)
@@ -215,11 +219,51 @@ class ReconcileJob(
             if (e.outcome != RequestOutcome.REJECTED) throw e
             LOG.debug("monobank kept invoice {} (paid or being paid)", row.invoiceId, e)
         }
-        payments.apply(client.invoices.status(row.invoiceId!!), row.tenantId).toSettle.forEach(::settleQuietly)
+        applyStatus(row, row.invoiceId!!, client) {
+            if (mayReadStatement(row)) {
+                val rebuilt = payments.statusOrStatement(row, client)
+                payments.apply(rebuilt, row.tenantId).toSettle.forEach(::settleQuietly)
+            }
+        }
     }
 
-    private fun refreshOrClose(row: TxRow) {
-        val after = payments.refreshIfOpen(row)
+    /** Applies a charge's `invoice/status`, or does [whenBroken] when it fails for good for a converted charge. */
+    private fun applyStatus(
+        row: TxRow,
+        invoiceId: String,
+        client: MonobankAcquiring,
+        whenBroken: () -> Unit,
+    ) {
+        val status =
+            try {
+                client.invoices.status(invoiceId)
+            } catch (e: MonobankServerException) {
+                if (!payments.isBrokenForGood(e, row)) throw e
+                metrics.monobankFailed(e)
+                return whenBroken()
+            }
+        payments.apply(status, row.tenantId).toSettle.forEach(::settleQuietly)
+    }
+
+    /** One statement per tenant and interval: false means [row] was put off until the next may be read. */
+    private fun mayReadStatement(row: TxRow): Boolean {
+        val next = lastStatementCall[row.tenantId]?.plusSeconds(settings.statementMinIntervalSeconds)
+        if (next != null && next.isAfter(now())) {
+            // read moments ago: come back after the interval instead of filling every batch
+            transactions.reschedule(row.recordId, next)
+            return false
+        }
+        lastStatementCall[row.tenantId] = now()
+        return true
+    }
+
+    private fun refreshOrClose(stale: TxRow) {
+        if (closedAsNeverSent(stale)) return
+        // the batch was read a while ago: a refund may have got its share and been sent since
+        val row = transactions.findByRecord(stale.recordId) ?: return
+        var putOff = false
+        val after = payments.refreshIfOpen(row) { mayReadStatement(row).also { putOff = !it } }
+        if (putOff) return
         if (after.state.isFinal) {
             settleQuietly(after)
             return
@@ -228,13 +272,32 @@ class ReconcileJob(
         closeOrRecheck(after, after.attemptedAt ?: after.createdAt)
     }
 
+    /** A converted refund stores its hryvnia right before it is sent (design A5): without it, it never was sent. */
+    private fun closedAsNeverSent(row: TxRow): Boolean {
+        if (!isConvertedRefund(row) || row.convertedAmountMinor != null) return false
+        val closed =
+            transactions.closeNeverSentRefund(
+                row.recordId,
+                PaymentService.REFUND_AMOUNT_UNKNOWN,
+                "stopped before monobank was called; nothing was refunded",
+            )
+        if (closed) settleQuietly(transactions.findByRecord(row.recordId)!!)
+        return closed
+    }
+
+    private fun isConvertedRefund(row: TxRow) =
+        row.type == TransactionType.REFUND && Converted.isConverted(row.currency)
+
     /** Re-checks an unresolved row at 15 min, 1 h and 6 h; after 24 h without a trace it is closed as FAILED. */
     private fun closeOrRecheck(
         row: TxRow,
         attempted: Instant,
     ) {
         val age = Duration.between(attempted, now())
-        if (row.state == TxState.UNKNOWN || row.state == TxState.SENDING) {
+        val lost = row.state == TxState.UNKNOWN || row.state == TxState.SENDING
+        // a refund of a EUR or USD charge may be done without a trace of our reference (design A5): never FAILED
+        val hidden = isConvertedRefund(row)
+        if (lost && !hidden) {
             if (age >= GIVE_UP_AFTER) {
                 metrics.unknownClosed.incrementAndGet()
                 LOG.error(
@@ -258,11 +321,12 @@ class ReconcileJob(
                 return
             }
         }
-        if (row.state == TxState.PENDING && row.type in FOLLOW_UPS && age >= GIVE_UP_AFTER) {
+        val unfinished = row.state == TxState.PENDING || (lost && hidden)
+        if (unfinished && row.type in FOLLOW_UPS && age >= GIVE_UP_AFTER) {
             // monobank never finished a capture, void or refund: it blocks the next one, so an operator decides.
             metrics.operationStale.incrementAndGet()
             LOG.error(
-                "operation_stale: {} {} still processing at monobank after {} (invoice {}); held for review",
+                "operation_stale: {} {} not finished at monobank after {} (invoice {}); held for review",
                 row.type,
                 row.transactionId,
                 age,
@@ -270,8 +334,8 @@ class ReconcileJob(
             )
             transactions.transition(
                 row.recordId,
-                setOf(TxState.PENDING),
-                TxChange(TxState.REVIEW, errorCode = "OPERATION_STALE", errorMessage = "still processing after $age"),
+                setOf(row.state),
+                TxChange(TxState.REVIEW, errorCode = "OPERATION_STALE", errorMessage = "not finished after $age"),
             )
             return
         }

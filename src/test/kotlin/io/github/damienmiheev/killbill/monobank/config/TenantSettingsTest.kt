@@ -53,6 +53,17 @@ class TenantSettingsTest {
     }
 
     @Test
+    fun `a tenant charges in hryvnia unless it lists what monobank also takes`() {
+        val base = arrayOf("${prefix}merchantToken=tok", "${prefix}webhookUrl=https://example.com/hook")
+        assertThat(valid(*base).currencies).containsExactly("UAH")
+        assertThat(valid(*base, "${prefix}currencies= uah, EUR ").currencies).containsExactly("UAH", "EUR")
+        assertThat(valid(*base, "${prefix}currencies=USD").currencies).containsExactly("USD")
+        for (wrong in listOf("UAH,GBP", "UAH,,EUR", "UAH;EUR")) {
+            assertThat(errors(*base, "${prefix}currencies=$wrong").single()).startsWith("currencies must be")
+        }
+    }
+
+    @Test
     fun `merchant token from the environment only under the fixed prefix`() {
         val s =
             valid(

@@ -65,6 +65,8 @@ data class TxRow(
     val nextCheckAt: Instant?,
     val createdAt: Instant,
     val updatedAt: Instant,
+    /** The kopiykas monobank took for a EUR or USD charge, or was asked to give back for its refund (design A5). */
+    val convertedAmountMinor: Long? = null,
 ) {
     /**
      * The amount Kill Bill is told, and a refund is capped by. A charge is only ever taken at its own amount: any
@@ -121,6 +123,7 @@ data class TxChange(
     val monoStatus: String? = null,
     val monoModifiedAt: Instant? = null,
     val processedAmountMinor: Long? = null,
+    val convertedAmountMinor: Long? = null,
     val errorCode: String? = null,
     val errorMessage: String? = null,
     val formUrl: String? = null,
@@ -200,6 +203,7 @@ class TransactionDao(
                 mono_status = coalesce(?, mono_status),
                 mono_modified_at = coalesce(?, mono_modified_at),
                 processed_amount_minor = coalesce(?, processed_amount_minor),
+                converted_amount_minor = coalesce(?, converted_amount_minor),
                 error_code = case when ? = 'SUCCESS' then null else coalesce(?, error_code) end,
                 error_message = case when ? = 'SUCCESS' then null else coalesce(?, error_message) end,
                 form_url = coalesce(?, form_url),
@@ -217,6 +221,7 @@ class TransactionDao(
             change.monoStatus,
             change.monoModifiedAt?.let(::toSecond),
             change.processedAmountMinor,
+            change.convertedAmountMinor,
             change.state,
             change.errorCode?.take(MAX_TEXT),
             change.state,
@@ -235,6 +240,56 @@ class TransactionDao(
         )
         return findByRecord(recordId)!!
     }
+
+    /** Notes the hryvnia monobank took for a converted charge (design A5). */
+    fun noteConverted(
+        recordId: Long,
+        kopiykas: Long,
+    ) {
+        db.update(
+            "update monobank_transactions set converted_amount_minor = ?, updated_at = ? " +
+                "where record_id = ?",
+            kopiykas,
+            now(),
+            recordId,
+        )
+    }
+
+    /**
+     * Notes the hryvnia a claimed refund is about to send (design A5); false when the refund isn't waiting to be sent
+     * any more. A refund without this amount was never sent.
+     */
+    fun noteRefundShare(
+        recordId: Long,
+        kopiykas: Long,
+    ): Boolean =
+        db.update(
+            "update monobank_transactions set converted_amount_minor = ?, updated_at = ? " +
+                "where record_id = ? and state = 'SENDING'",
+            kopiykas,
+            now(),
+            recordId,
+        ) == 1
+
+    /**
+     * Closes a lost refund that never stored its hryvnia, so never was sent (design A5); false when it isn't one, also
+     * when it got its share (and is being sent) since the caller read it.
+     */
+    fun closeNeverSentRefund(
+        recordId: Long,
+        errorCode: String,
+        errorMessage: String,
+    ): Boolean =
+        db.update(
+            "update monobank_transactions set state = 'CANCELED', error_code = ?, error_message = ?, " +
+                "next_check_at = null, updated_at = ? " +
+                "where record_id = ? and transaction_type = 'REFUND' and currency <> 'UAH' " +
+                "and state in ('SENDING', 'UNKNOWN') and converted_amount_minor is null",
+            errorCode,
+            errorMessage,
+            now(),
+            recordId,
+        ) == 1
 
     fun markSettled(recordId: Long) {
         db.update(
@@ -387,6 +442,7 @@ class TransactionDao(
                 nextCheckAt = rs.instant("next_check_at"),
                 createdAt = rs.instant("created_at")!!,
                 updatedAt = rs.instant("updated_at")!!,
+                convertedAmountMinor = rs.longOrNull("converted_amount_minor"),
             )
     }
 }
