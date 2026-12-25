@@ -32,7 +32,8 @@ What it is built around:
 - **Hryvnia, and euro or dollars if you ask for them.** monobank takes hryvnia for a payment in EUR or USD, at its
   rate at that moment. With `currencies=UAH,EUR,USD` the plugin charges in them, keeps Kill Bill's books in the
   payment's own currency, and refunds the same share of the hryvnia the customer paid. Not for merchants with fiscal
-  receipts or split payments, and holds stay UAH only. Any other currency is refused (`CURRENCY_NOT_SUPPORTED`)
+  receipts or split payments, and holds stay UAH only. Try a small refund of a saved-card payment on your own
+  merchant first: that one hasn't been seen live yet (design A5). Any other currency is refused (`CURRENCY_NOT_SUPPORTED`)
   before calling monobank.
 - **Card data stays at monobank.** Customers enter cards on monobank's page; the plugin keeps only monobank's
   token, encrypted, and never returns or logs it.

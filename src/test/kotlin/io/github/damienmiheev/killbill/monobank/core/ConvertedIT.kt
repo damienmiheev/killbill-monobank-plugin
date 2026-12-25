@@ -348,6 +348,43 @@ abstract class ConvertedIT(
     }
 
     @Test
+    fun `a charge the statement showed is never closed as failed, whatever monobank answers later`() {
+        val (_, charged) = euroByCard("10.00")
+        // its answer was lost, and the statement showed the invoice a day later
+        sql("state = 'UNKNOWN', converted_amount_minor = null, kb_settled_at = null, next_check_at = now()", charged)
+        fake.injectFault(MonobankPaths.INVOICE_STATUS, Fault.response(500, INTERNAL_ERROR), 1000)
+        fake.injectFault(MonobankPaths.STATEMENT, Fault.response(503, "{}"), 1000)
+        reconcileAfter(Duration.ofHours(25))
+        assertThat(row(charged).state).isEqualTo(TxState.UNKNOWN)
+
+        fake.clearFaults()
+        reconcileAfter(Duration.ofHours(12))
+        assertThat(row(charged).state).isEqualTo(TxState.SUCCESS)
+    }
+
+    @Test
+    fun `a card whose page can't be read any more is given up after a day`() {
+        val (op, page) = euroPage("10.00")
+        fake.payInvoice(page.invoiceId!!)
+        awaitRow(page) { it.state == TxState.SUCCESS }
+        awaitCard(op.paymentMethodId!!)
+        dataSource.connection.use { c ->
+            c.createStatement().use {
+                it.executeUpdate(
+                    "update monobank_payment_methods set card_status = 'PENDING' " +
+                        "where kb_payment_method_id = '${op.paymentMethodId}'",
+                )
+            }
+        }
+        fake.injectFault(MonobankPaths.INVOICE_STATUS, Fault.response(500, INTERNAL_ERROR), 1000)
+        reconcileAfter(Duration.ofMinutes(3))
+        assertThat(paymentMethods.find(op.paymentMethodId)!!.cardStatus.name).isEqualTo("PENDING")
+        reconcileAfter(Duration.ofHours(25))
+        assertThat(paymentMethods.find(op.paymentMethodId)!!.cardStatus.name).isEqualTo("FAILED")
+        fake.clearFaults()
+    }
+
+    @Test
     fun `a refund isn't sent when monobank told the hryvnia too late for Kill Bill`() {
         val (op, charged) = euroByCard("10.00")
         val before = cancels().size

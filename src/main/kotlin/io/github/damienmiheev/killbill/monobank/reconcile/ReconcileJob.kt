@@ -297,7 +297,9 @@ class ReconcileJob(
         val lost = row.state == TxState.UNKNOWN || row.state == TxState.SENDING
         // a refund of a EUR or USD charge may be done without a trace of our reference (design A5): never FAILED
         val hidden = isConvertedRefund(row)
-        if (lost && !hidden) {
+        // a charge monobank's statement showed (its status failing for good, A5) did reach monobank: asked about again
+        val known = row.type in CHARGES && Converted.isConverted(row.currency) && row.invoiceId != null
+        if (lost && !hidden && !known) {
             if (age >= GIVE_UP_AFTER) {
                 metrics.unknownClosed.incrementAndGet()
                 LOG.error(
@@ -354,21 +356,27 @@ class ReconcileJob(
             val status = client.invoices.status(invoiceId)
             payments.apply(status, tenantId)
             if (status.status == InvoiceStatus.EXPIRED || status.status == InvoiceStatus.FAILURE) {
-                paymentMethods.findBySourceInvoice(invoiceId).forEach {
-                    paymentMethods.setStatus(
-                        it.paymentMethodId,
-                        CardStatus.FAILED,
-                        setOf(CardStatus.PENDING),
-                    )
-                }
+                giveUpCard(invoiceId)
             }
         } catch (e: MonobankException) {
             metrics.monobankFailed(e)
+            // the statement doesn't tell a card's token, so a status that fails for good never will (design A5)
+            val settledLongAgo =
+                transactions.findByInvoice(invoiceId).any {
+                    e is MonobankServerException && payments.isBrokenForGood(e, it) && it.type in CHARGES &&
+                        it.state.isFinal && it.createdAt.plus(GIVE_UP_AFTER).isBefore(now())
+                }
+            if (settledLongAgo) giveUpCard(invoiceId)
             LOG.info("Could not poll card invoice {} ({})", invoiceId, e.outcome)
         } catch (e: Exception) {
             LOG.error("Could not apply card invoice {}", invoiceId, e)
         }
     }
+
+    private fun giveUpCard(invoiceId: String) =
+        paymentMethods.findBySourceInvoice(invoiceId).forEach {
+            paymentMethods.setStatus(it.paymentMethodId, CardStatus.FAILED, setOf(CardStatus.PENDING))
+        }
 
     private fun settleable(row: TxRow): Boolean =
         (row.attemptedAt ?: Instant.MIN)
