@@ -46,6 +46,7 @@ object SchemaCheck {
                     "next_settle_at",
                     "created_at",
                     "updated_at",
+                    "converted_amount_minor",
                 ),
             "monobank_payment_methods" to
                 setOf(

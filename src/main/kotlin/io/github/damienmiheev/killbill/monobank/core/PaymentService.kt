@@ -35,15 +35,19 @@ import io.github.damienmiheev.monobank.acquiring.invoice.CreateInvoiceRequest
 import io.github.damienmiheev.monobank.acquiring.invoice.FinalizeInvoiceRequest
 import io.github.damienmiheev.monobank.acquiring.invoice.InvoiceStatusResponse
 import io.github.damienmiheev.monobank.acquiring.invoice.PaymentResponse
+import io.github.damienmiheev.monobank.acquiring.merchant.StatementCancel
+import io.github.damienmiheev.monobank.acquiring.merchant.StatementItem
 import io.github.damienmiheev.monobank.acquiring.wallet.WalletPaymentRequest
 import io.github.damienmiheev.monobank.core.MonobankApiException
 import io.github.damienmiheev.monobank.core.MonobankException
 import io.github.damienmiheev.monobank.core.MonobankNotFoundException
+import io.github.damienmiheev.monobank.core.MonobankServerException
 import io.github.damienmiheev.monobank.core.RequestOutcome
 import org.killbill.billing.catalog.api.Currency
 import org.killbill.billing.payment.api.TransactionType
 import org.slf4j.LoggerFactory
 import java.math.BigDecimal
+import java.sql.SQLException
 import java.time.Duration
 import java.time.Instant
 import java.util.UUID
@@ -89,6 +93,7 @@ class PaymentService(
     private val cipher: CardTokenCipher,
     private val metrics: PluginMetrics,
     private val now: () -> Instant,
+    private val nanoTime: () -> Long = System::nanoTime,
     private val invoices: InvoiceReader,
 ) {
     // ---- charges --------------------------------------------------------------------------------------------
@@ -170,13 +175,7 @@ class PaymentService(
         val settings =
             settings(op)
                 ?: return ChargeRefusal(refused(op, CONFIG_INVALID, "the tenant's monobank settings are not valid"))
-        // monobank converts USD and EUR to hryvnia when paid and cannot refund such saved-card payments in full (seen
-        // live), so the plugin takes UAH only; accounts in other currencies use another payment plugin.
-        if (op.currency != null && op.currency.name != UAH) {
-            return ChargeRefusal(
-                refused(op, CURRENCY_NOT_SUPPORTED, "monobank payments are UAH only, not ${op.currency.name}"),
-            )
-        }
+        currencyRefusal(op, settings)?.let { return ChargeRefusal(it) }
         val money = money(op) ?: return ChargeRefusal(refused(op, INVALID_AMOUNT, "invalid amount or currency"))
         val callerBasket = op.properties.string(Properties.BASKET_ORDER)
         val callerBasketItems =
@@ -185,21 +184,57 @@ class PaymentService(
             } catch (e: IllegalArgumentException) {
                 return ChargeRefusal(refused(op, INVALID_BASKET, e.message ?: "invalid basketOrder"))
             }
-        val validity = op.properties.long(Properties.VALIDITY_SECONDS)
-        if (op.properties.string(Properties.VALIDITY_SECONDS) != null &&
-            (validity == null || validity !in VALIDITY_RANGE)
-        ) {
-            return ChargeRefusal(refused(op, INVALID_REQUEST, "validitySeconds must be from 60 to 2592000"))
-        }
         val hosted = op.properties.flag(Properties.HOSTED)
         val card = op.paymentMethodId?.let(paymentMethods::find)
-        if (!hosted && (card == null || card.cardStatus != CardStatus.ACTIVE)) {
-            return ChargeRefusal(
-                refused(op, NO_ACTIVE_CARD, "the payment method has no saved card; use hosted=true", decline = true),
-            )
-        }
+        wayRefusal(op, hosted, card)?.let { return ChargeRefusal(it) }
         // after every refusal: an invoice is read, and a fallback counted, only for a charge that goes ahead
         return plan(op, settings, money, callerBasketItems, hosted, card)
+    }
+
+    /** A page's lifetime monobank doesn't take, or a charge with neither a page nor a saved card. */
+    private fun wayRefusal(
+        op: Operation,
+        hosted: Boolean,
+        card: PmRow?,
+    ): Answer? {
+        val validity = op.properties.long(Properties.VALIDITY_SECONDS)
+        return when {
+            op.properties.string(Properties.VALIDITY_SECONDS) != null &&
+                (validity == null || validity !in VALIDITY_RANGE) -> {
+                refused(op, INVALID_REQUEST, "validitySeconds must be from 60 to 2592000")
+            }
+
+            !hosted && (card == null || card.cardStatus != CardStatus.ACTIVE) -> {
+                refused(op, NO_ACTIVE_CARD, "the payment method has no saved card; use hosted=true", decline = true)
+            }
+
+            else -> {
+                null
+            }
+        }
+    }
+
+    /** A currency the tenant doesn't charge in, or receipt items for a converted charge (design A5). */
+    private fun currencyRefusal(
+        op: Operation,
+        settings: TenantSettings,
+    ): Answer? {
+        val currency = op.currency?.name ?: return null
+        // monobank holds hryvnia only, whatever the tenant charges in
+        val allowed = if (op.type == TransactionType.AUTHORIZE) setOf(Converted.UAH) else settings.currencies
+        return when {
+            currency !in allowed -> {
+                refused(op, CURRENCY_NOT_SUPPORTED, "${op.type} takes $allowed, not $currency")
+            }
+
+            Converted.isConverted(currency) && op.properties.string(Properties.BASKET_ORDER) != null -> {
+                refused(op, INVALID_BASKET, NO_ITEMS_WHEN_CONVERTED)
+            }
+
+            else -> {
+                null
+            }
+        }
     }
 
     /** The charge's page text and basket: the caller's, the invoice's item, or the default item (design A5). */
@@ -219,8 +254,13 @@ class PaymentService(
                 ?: DEFAULT_DESTINATION
         val (basket, kind) =
             when {
+                // monobank can't refund a converted payment with receipt items in full (design A5)
+                Converted.isConverted(money.currency.currencyCode) -> null to Baskets.Kind.DEFAULT
+
                 callerItems != null -> callerItems to Baskets.Kind.CALLER
+
                 invoiceItem != null -> listOf(invoiceItem) to Baskets.Kind.INVOICE
+
                 else -> Baskets.single(settings, destination, money.minor) to Baskets.Kind.DEFAULT
             }
         return ChargePlan(settings, money, destination, basket, kind, hosted, card)
@@ -308,7 +348,7 @@ class PaymentService(
         if (row.saveCard && row.paymentMethodId != null && stored.invoiceId != null) {
             try {
                 paymentMethods.markPending(row.paymentMethodId, stored.invoiceId)
-            } catch (e: java.sql.SQLException) {
+            } catch (e: SQLException) {
                 LOG.warn(
                     "Could not mark the card of payment method {} as pending; polling will catch up",
                     row.paymentMethodId,
@@ -362,7 +402,7 @@ class PaymentService(
                 .paymentType(if (row.type == TransactionType.AUTHORIZE) PaymentType.HOLD else PaymentType.DEBIT)
                 .build()
         return call(row, onRejected = { e -> if (e.errorCode == AcquiringErrorCodes.TOKEN_NOT_FOUND) retireCard(pm) }) {
-            val startedAt = System.nanoTime()
+            val startedAt = nanoTime()
             val response = client.wallet.payment(request)
             paymentChange(row, response, declineCode(response, client, startedAt))
         }
@@ -377,7 +417,7 @@ class PaymentService(
         if (response.status != OperationStatus.FAILURE) return null
         response.errCode?.let { return it }
         // Only when one more call surely fits in Kill Bill's 30 s; otherwise the decline stays DECLINED.
-        if (Duration.ofNanos(System.nanoTime() - startedAt).plus(clients.requestTimeout) > ANSWER_BUDGET) return null
+        if (Duration.ofNanos(nanoTime() - startedAt).plus(clients.requestTimeout) > ANSWER_BUDGET) return null
         val invoiceId = response.invoiceId
         return try {
             client.invoices.status(invoiceId).errCode
@@ -396,7 +436,7 @@ class PaymentService(
         val change =
             when (response.status) {
                 OperationStatus.SUCCESS -> {
-                    TxChange(TxState.SUCCESS, processedAmountMinor = response.amount, settled = true)
+                    TxChange(TxState.SUCCESS, processedAmountMinor = row.amountMinor, settled = true)
                 }
 
                 OperationStatus.FAILURE -> {
@@ -423,9 +463,7 @@ class PaymentService(
                 monoStatus = response.statusRaw,
                 monoModifiedAt = response.modifiedDate?.toInstant(),
             ).let {
-                if (response.amount != row.amountMinor ||
-                    !Money.isSameCurrency(response.ccy, Money.currency(row.currency))
-                ) {
+                if (!Converted.sameMoney(row, response.amount, response.ccy)) {
                     // the row keeps what monobank took, only when it says it took it and only in the row's currency
                     val took = response.status == OperationStatus.SUCCESS
                     review(
@@ -531,7 +569,7 @@ class PaymentService(
         }
 
     fun refund(op: Operation): Answer =
-        followUp(op) { settings ->
+        followUp(op) { _ ->
             val money =
                 followUpMoney(op) ?: return@followUp FollowUp.Refuse(INVALID_AMOUNT, "invalid amount or currency")
             val rows = transactions.findByPayment(op.paymentId)
@@ -552,13 +590,16 @@ class PaymentService(
                     else -> null
                 }
             if (refusal != null) return@followUp FollowUp.Refuse(INVALID_OPERATION, refusal)
+            if (Converted.isConverted(charge!!.currency)) {
+                return@followUp convertedRefund(op, charge, money)
+            }
             val items =
                 // the basket of the charge that took the money: the purchase, or the capture of a hold
-                when (val checked = operationItems(op, charge?.basket, money)) {
+                when (val checked = operationItems(op, charge.basket, money)) {
                     is ItemsCheck.Invalid -> return@followUp FollowUp.Refuse(INVALID_BASKET, checked.reason)
                     is ItemsCheck.Valid -> checked.items
                 }
-            FollowUp.Send(money, charge!!.invoiceId!!, Baskets.storedFor(items, charge.basket)) { row, client ->
+            FollowUp.Send(money, charge.invoiceId!!, Baskets.storedFor(items, charge.basket)) { row, client ->
                 // The amount is always sent, so a partly captured hold is never refunded by monobank's own guess.
                 val request =
                     CancelInvoiceRequest
@@ -569,6 +610,168 @@ class PaymentService(
                         .items(items?.let(Baskets::fiscal))
                 val response = client.invoices.cancel(request.build())
                 operationChange(response.status, response.statusRaw, money.minor)
+            }
+        }
+
+    /**
+     * A refund of a converted charge (design A5): the same share of the hryvnia monobank took, without receipt items.
+     * Everything is worked out after the claim, which keeps any other refund of this payment waiting; a problem before
+     * `invoice/cancel` closes the row CANCELED, with nothing sent.
+     */
+    private fun convertedRefund(
+        op: Operation,
+        charge: TxRow,
+        money: Money,
+    ): FollowUp {
+        if (op.properties.string(Properties.BASKET_ORDER) != null) {
+            return FollowUp.Refuse(INVALID_BASKET, NO_ITEMS_WHEN_CONVERTED)
+        }
+        return FollowUp.Send(money, charge.invoiceId!!) { row, client ->
+            val share =
+                try {
+                    when (val read = refundShare(op, charge, money, row, client)) {
+                        is RefundShare.Known -> read.kopiykas
+                        is RefundShare.Refused -> return@Send read.change
+                    }
+                } catch (e: SQLException) {
+                    LOG.error("Could not work out the refund for transaction {}; not sent", row.transactionId, e)
+                    return@Send notRefunded(REFUND_AMOUNT_UNKNOWN, "the plugin's database failed")
+                }
+            val response =
+                client.invoices.cancel(
+                    CancelInvoiceRequest
+                        .builder(charge.invoiceId)
+                        .extRef(row.reference.toString())
+                        .amount(share)
+                        .build(),
+                )
+            operationChange(response.status, response.statusRaw, money.minor)
+        }
+    }
+
+    private sealed interface RefundShare {
+        class Known(
+            val kopiykas: Long,
+        ) : RefundShare
+
+        class Refused(
+            val change: TxChange,
+        ) : RefundShare
+    }
+
+    /** The kopiykas to give back for a claimed refund, stored with it before monobank is called. */
+    private fun refundShare(
+        op: Operation,
+        charge: TxRow,
+        money: Money,
+        row: TxRow,
+        client: MonobankAcquiring,
+    ): RefundShare {
+        val earlier =
+            transactions.findByPayment(op.paymentId).filter {
+                it.type == TransactionType.REFUND && it.state in REFUND_COUNTS && it.recordId != row.recordId
+            }
+        val refunded = earlier.sumOf { it.amountMinor }
+        val sent = earlier.map { it.convertedAmountMinor }
+        val paid = hryvniaPaid(charge, client)
+        val refusal =
+            when {
+                money.minor > charge.amountMinor - refunded -> {
+                    notRefunded(INVALID_OPERATION, "refund is above what is left to refund")
+                }
+
+                null in sent -> {
+                    notRefunded(REFUND_AMOUNT_UNKNOWN, "the hryvnia of an earlier refund isn't known")
+                }
+
+                paid is HryvniaPaid.Unknown -> {
+                    notRefunded(REFUND_AMOUNT_UNKNOWN, paid.reason)
+                }
+
+                else -> {
+                    null
+                }
+            }
+        if (refusal != null || paid !is HryvniaPaid.Known) {
+            return RefundShare.Refused(refusal ?: notRefunded(REFUND_AMOUNT_UNKNOWN, "no amount"))
+        }
+        val share =
+            Converted.share(paid.kopiykas, charge.amountMinor, refunded, sent.filterNotNull().sum(), money.minor)
+        // the reconcile job may have closed a refund that took this long: then it must not be sent
+        return if (transactions.noteRefundShare(row.recordId, share)) {
+            RefundShare.Known(share)
+        } else {
+            RefundShare.Refused(notRefunded(REFUND_AMOUNT_UNKNOWN, "the refund was closed meanwhile"))
+        }
+    }
+
+    private fun notRefunded(
+        code: String,
+        why: String,
+    ) = TxChange(
+        TxState.CANCELED,
+        errorCode = code,
+        errorMessage = "$why; nothing was refunded",
+        settled = true,
+    )
+
+    private sealed interface HryvniaPaid {
+        class Known(
+            val kopiykas: Long,
+        ) : HryvniaPaid
+
+        class Unknown(
+            val reason: String,
+        ) : HryvniaPaid
+    }
+
+    /**
+     * What the customer paid for a converted charge: stored with it, else asked from monobank and stored. An amount
+     * that isn't believable (kept while the charge was held for review) is asked again, never refunded by.
+     */
+    private fun hryvniaPaid(
+        charge: TxRow,
+        client: MonobankAcquiring,
+    ): HryvniaPaid {
+        val stored = transactions.findByRecord(charge.recordId)?.convertedAmountMinor
+        if (stored != null && Converted.believable(charge, stored)) return HryvniaPaid.Known(stored)
+        val startedAt = nanoTime()
+        val answer =
+            try {
+                paidByMonobank(charge, client, startedAt)
+            } catch (e: MonobankException) {
+                metrics.monobankFailed(e)
+                return HryvniaPaid.Unknown("monobank did not say how much hryvnia was paid (${e.outcome})")
+            }
+        val (amount, ccy) = answer ?: return HryvniaPaid.Unknown(TOO_SLOW)
+        if (!Converted.inHryvnia(charge, ccy) || !Converted.believable(charge, amount)) {
+            return HryvniaPaid.Unknown("monobank reports $amount/$ccy, not the hryvnia paid")
+        }
+        transactions.noteConverted(charge.recordId, amount)
+        // Only when the refund surely fits in Kill Bill's 30 s after this read; the next try finds the amount stored.
+        return if (fitsOneMoreCall(startedAt)) HryvniaPaid.Known(amount) else HryvniaPaid.Unknown(TOO_SLOW)
+    }
+
+    private fun fitsOneMoreCall(startedAt: Long): Boolean =
+        Duration.ofNanos(nanoTime() - startedAt).plus(clients.requestTimeout) <= ANSWER_BUDGET
+
+    /**
+     * The amount and currency of a paid charge by its status, or by the statement when the status fails for good; null
+     * when there is no time left to read the statement.
+     */
+    private fun paidByMonobank(
+        charge: TxRow,
+        client: MonobankAcquiring,
+        startedAt: Long,
+    ): Pair<Long, Int>? =
+        try {
+            client.invoices.status(charge.invoiceId!!).let { it.amount to it.ccy }
+        } catch (e: MonobankServerException) {
+            if (!isBrokenForGood(e, charge)) throw e
+            if (!fitsOneMoreCall(startedAt)) {
+                null
+            } else {
+                statementEntry(charge, client)?.let { it.amount to it.ccy } ?: throw e
             }
         }
 
@@ -770,7 +973,7 @@ class PaymentService(
         onRejected: (MonobankApiException) -> Unit = {},
         block: () -> TxChange,
     ): TxRow {
-        val started = System.nanoTime()
+        val started = nanoTime()
         var from = TxState.OPEN
         var unexpected = false
         val result =
@@ -791,7 +994,7 @@ class PaymentService(
             }
         metrics.countCall(row.type, PluginMetrics.Outcome.of(result.state, result.errorCode, unexpected))
         // Kill Bill gives up on a plugin call after 30 s and keeps it UNKNOWN: then it has not learnt this answer.
-        val inTime = Duration.ofNanos(System.nanoTime() - started) < ANSWER_BUDGET
+        val inTime = Duration.ofNanos(nanoTime() - started) < ANSWER_BUDGET
         val change = if (inTime) result else result.copy(settled = false)
         return try {
             val stored = transactions.transition(row.recordId, from, change)
@@ -802,7 +1005,7 @@ class PaymentService(
             } else {
                 stored
             }
-        } catch (e: java.sql.SQLException) {
+        } catch (e: SQLException) {
             // monobank may have acted but nothing is stored: answer UNKNOWN, never a retryable failure. The row stays
             // SENDING, blocks a second charge, and the reconcile job finds the outcome.
             LOG.error("Could not store monobank's answer for transaction {}", row.transactionId, e)
@@ -859,12 +1062,29 @@ class PaymentService(
 
     // ---- reading monobank's state ---------------------------------------------------------------------------
 
-    /** Refreshes an open row that has a monobank invoice from `invoice/status`; returns the row as stored now. */
-    fun refreshIfOpen(row: TxRow): TxRow {
+    /**
+     * Refreshes an open row that has a monobank invoice from `invoice/status`; returns the row as stored now. When the
+     * status of a converted payment fails for good (design A5), its state is read from the statement, but only if
+     * [mayReadStatement] says so: the reconcile job, which keeps to one statement per interval.
+     */
+    fun refreshIfOpen(
+        row: TxRow,
+        mayReadStatement: () -> Boolean = { false },
+    ): TxRow {
         if (row.state !in TxState.OPEN || row.invoiceId == null) return row
         val settings = (tenants.get(row.tenantId) as? TenantSettings.ParseResult.Valid)?.settings ?: return row
         try {
-            apply(clients.forToken(settings.merchantToken).invoices.status(row.invoiceId), row.tenantId)
+            val client = clients.forToken(settings.merchantToken)
+            try {
+                apply(client.invoices.status(row.invoiceId), row.tenantId)
+            } catch (e: MonobankServerException) {
+                if (!isBrokenForGood(e, row) || !mayReadStatement()) throw e
+                if (row.type == TransactionType.REFUND) {
+                    settleFromStatement(row, client, e)
+                } else {
+                    apply(statusOrStatement(row, client), row.tenantId)
+                }
+            }
         } catch (e: MonobankException) {
             metrics.monobankFailed(e)
             LOG.info("Could not refresh invoice {} from monobank: {}", row.invoiceId, e.outcome)
@@ -875,6 +1095,93 @@ class PaymentService(
             return row
         }
         return transactions.findByRecord(row.recordId)!!
+    }
+
+    /** monobank's status of a converted payment fails like this for good once money was given back (design A5). */
+    fun isBrokenForGood(
+        failure: MonobankServerException,
+        row: TxRow,
+    ): Boolean = failure.errorCode == AcquiringErrorCodes.INTERNAL_ERROR && Converted.isConverted(row.currency)
+
+    /** `invoice/status` of a charge; for a converted one, the statement's entry when the status fails for good. */
+    fun statusOrStatement(
+        charge: TxRow,
+        client: MonobankAcquiring,
+        invoiceId: String = charge.invoiceId!!,
+    ): InvoiceStatusResponse =
+        if (Converted.isConverted(charge.currency)) {
+            client.invoices.status(invoiceId, charge.createdAt.minus(STATEMENT_LEAD))
+        } else {
+            client.invoices.status(invoiceId)
+        }
+
+    /**
+     * Settles a refund of a converted charge whose `invoice/status` fails for good (design A5). The statement lists
+     * what was given back without our reference, so the refund is the one entry of its kopiykas made since it was
+     * asked for, after the payment's other refunds have taken theirs. Another entry since then is a refund the plugin
+     * didn't ask for (monobank's cabinet): which one is ours can't be told, so an operator decides.
+     */
+    private fun settleFromStatement(
+        row: TxRow,
+        client: MonobankAcquiring,
+        statusFailure: MonobankServerException,
+    ) {
+        val rows = transactions.findByPayment(row.paymentId)
+        val charge =
+            rows.firstOrNull { it.type == TransactionType.PURCHASE && it.invoiceId == row.invoiceId }
+                ?: throw statusFailure
+        val entry = statementEntry(charge, client) ?: throw statusFailure
+        val unexplained =
+            entry.cancelList
+                .orEmpty()
+                .sortedBy { it.date }
+                .toMutableList()
+        rows
+            .filter { it.type == TransactionType.REFUND && it.state == TxState.SUCCESS }
+            .forEach { done ->
+                val own =
+                    unexplained.indexOfFirst {
+                        Converted.isHryvnia(it.ccy) && it.amount == done.convertedAmountMinor && it.madeSince(done)
+                    }
+                if (own >= 0) unexplained.removeAt(own)
+            }
+        val since = unexplained.filter { it.madeSince(row) }
+        val ours = since.singleOrNull()
+        val change =
+            when {
+                since.isEmpty() -> {
+                    return
+                }
+
+                ours != null && Converted.isHryvnia(ours.ccy) && ours.amount == row.convertedAmountMinor -> {
+                    TxChange(TxState.SUCCESS, processedAmountMinor = row.amountMinor)
+                }
+
+                else -> {
+                    review(row, "the statement lists ${since.size} refund(s) since, not surely this one")
+                }
+            }
+        transactions.transition(row.recordId, TxState.OPEN, change)
+    }
+
+    /** Whether money was given back since the plugin asked for [refund], give or take monobank's clock. */
+    private fun StatementCancel.madeSince(refund: TxRow): Boolean {
+        val askedAt = (refund.attemptedAt ?: refund.createdAt).minus(CLOCK_SLACK)
+        return date?.toInstant()?.isBefore(askedAt) != true
+    }
+
+    /** A charge's own entry in the merchant's statement, read for the days the charge could be paid in. */
+    private fun statementEntry(
+        charge: TxRow,
+        client: MonobankAcquiring,
+    ): StatementItem? {
+        val from = charge.createdAt.minus(STATEMENT_LEAD)
+        val payable = (charge.expiresAt ?: charge.createdAt).plus(PAID_LATE)
+        val to = minOf(payable, from.plus(LONGEST_STATEMENT))
+        val entries = client.merchant.statementEntries(from, to.takeIf { it.isBefore(now()) }).items
+        val own = entries.filter { it.invoiceId == charge.invoiceId }
+        // a declined attempt may be listed beside the one that paid
+        return own.firstOrNull { it.status in SETTLED } ?: own.firstOrNull()
     }
 
     /** What applying one monobank invoice status changed. */
@@ -919,6 +1226,12 @@ class PaymentService(
         }
         val after = transactions.transition(charge.recordId, TxState.OPEN, chargeChange(charge, status))
         if (after.state.isFinal && before != TxState.SENDING && after.state != before) toSettle += after
+        if (after.state == TxState.SUCCESS && after.convertedAmountMinor == null) {
+            // a saved-card answer settles the charge in its own currency; the hryvnia comes with the first status
+            hryvniaOf(after, status)
+                ?.takeIf { Converted.believable(after, it) }
+                ?.let { transactions.noteConverted(after.recordId, it) }
+        }
         applyCapture(rows, status, toSettle)
         applyCancels(rows, status, toSettle)
         applyCard(status, tenantId)
@@ -942,20 +1255,21 @@ class PaymentService(
                 // A hold already captured (SUCCESS) or released (REVERSED) when first seen was held:
                 // the AUTHORIZE succeeded.
                 paidState, InvoiceStatus.SUCCESS, InvoiceStatus.REVERSED -> {
-                    if (!sameMoney(
-                            row,
-                            status,
-                        )
-                    ) {
+                    if (!Converted.sameMoney(row, status.amount, status.ccy)) {
                         return review(
                             row,
                             "monobank reports ${status.amount}/${status.ccy}",
                         ).copy(
                             invoiceId = status.invoiceId,
                             processedAmountMinor = inRowCurrency(row, status.amount, status.ccy, status.status in TOOK),
+                            convertedAmountMinor = hryvniaOf(row, status),
                         )
                     }
-                    base.copy(state = TxState.SUCCESS, processedAmountMinor = status.amount)
+                    base.copy(
+                        state = TxState.SUCCESS,
+                        processedAmountMinor = row.amountMinor,
+                        convertedAmountMinor = hryvniaOf(row, status),
+                    )
                 }
 
                 InvoiceStatus.FAILURE -> {
@@ -1034,7 +1348,9 @@ class PaymentService(
                         TxChange(
                             TxState.SUCCESS,
                             monoStatus = item.statusRaw,
-                            processedAmountMinor = item.amount,
+                            // a converted refund is reported in hryvnia; the row speaks its own currency
+                            processedAmountMinor =
+                                if (Converted.isConverted(row.currency)) row.amountMinor else item.amount,
                         )
                     }
 
@@ -1114,10 +1430,11 @@ class PaymentService(
 
     private fun walletId(row: TxRow): String = row.accountId.toString()
 
-    private fun sameMoney(
+    /** The kopiykas monobank says it took for a converted charge; null for any other row or answer. */
+    private fun hryvniaOf(
         row: TxRow,
         status: InvoiceStatusResponse,
-    ): Boolean = status.amount == row.amountMinor && Money.isSameCurrency(status.ccy, Money.currency(row.currency))
+    ): Long? = status.amount.takeIf { it >= 0 && status.status in SETTLED && Converted.inHryvnia(row, status.ccy) }
 
     /**
      * The amount monobank took or holds, kept on a row held for review: only when monobank says it [took] the money,
@@ -1194,6 +1511,10 @@ class PaymentService(
         const val CANCELED_BY_MERCHANT = "CANCELED_BY_MERCHANT"
         const val CAPTURE_SETTLING = "CAPTURE_SETTLING"
         const val CURRENCY_NOT_SUPPORTED = "CURRENCY_NOT_SUPPORTED"
+
+        /** A refund of a converted charge wasn't sent: monobank didn't say what was paid in hryvnia. */
+        const val REFUND_AMOUNT_UNKNOWN = "REFUND_AMOUNT_UNKNOWN"
+        private const val NO_ITEMS_WHEN_CONVERTED = "a payment in EUR or USD, and its refund, carry no receipt items"
         private const val ORDER_NOT_FINISHED = "1004"
         private const val ORDER_NOT_FINISHED_TEXT = "order not finished"
 
@@ -1204,7 +1525,19 @@ class PaymentService(
         /** Invoice statuses in which monobank has taken or holds the money. */
         private val TOOK = setOf(InvoiceStatus.SUCCESS, InvoiceStatus.HOLD)
 
-        private const val UAH = "UAH"
+        /** Invoice statuses of a charge that was paid, refunded since or not. */
+        private val SETTLED = setOf(InvoiceStatus.SUCCESS, InvoiceStatus.REVERSED)
+        private val STATEMENT_LEAD: Duration = Duration.ofMinutes(5)
+
+        /** The longest window monobank's other statements take in one go; a page lives 30 days at most. */
+        private val LONGEST_STATEMENT: Duration = Duration.ofDays(31)
+
+        /** A charge started just before its page expired, or a saved card's 3-D Secure, still pays within this. */
+        private val PAID_LATE: Duration = Duration.ofDays(1)
+
+        /** How far monobank's clock may be behind ours when a refund's time is compared. */
+        private val CLOCK_SLACK: Duration = Duration.ofMinutes(1)
+        private const val TOO_SLOW = "monobank answered too slowly"
         private val CAPTURE_OR_VOID = setOf(TransactionType.CAPTURE, TransactionType.VOID)
         private val VALIDITY_RANGE = 60L..2_592_000L
         const val INVALID_REQUEST = "INVALID_REQUEST"

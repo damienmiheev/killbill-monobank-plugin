@@ -32,10 +32,12 @@ class TenantSettings private constructor(
      * invoice"). Only with a basket; `basketFromInvoice=true` without one is ignored.
      */
     val basketFromInvoice: Boolean = false,
+    /** What the tenant charges in (design A5, "Converted charges"): ISO 4217 codes, some of [CURRENCIES]. */
+    val currencies: Set<String> = setOf(UAH),
 ) {
     override fun toString(): String =
         "TenantSettings(webhookUrl=$webhookUrl, redirectUrl=$redirectUrl, language=$language, " +
-            "checkoutValiditySeconds=$checkoutValiditySeconds, merchantToken=$merchantToken)"
+            "checkoutValiditySeconds=$checkoutValiditySeconds, currencies=$currencies, merchantToken=$merchantToken)"
 
     companion object {
         const val PREFIX = "org.killbill.billing.plugin.monobank."
@@ -50,6 +52,10 @@ class TenantSettings private constructor(
         private val LOG = org.slf4j.LoggerFactory.getLogger(TenantSettings::class.java)
         val ALIAS = Regex("[A-Za-z0-9_]{1,64}")
         private val LANGUAGES = setOf("uk", "en")
+        private const val UAH = "UAH"
+
+        /** Every currency monobank accepts. */
+        private val CURRENCIES = setOf(UAH, "EUR", "USD")
         private const val DEFAULT_VALIDITY_SECONDS = 3600L
         private const val DEFAULT_ITEM_CODE = "payment"
         private const val MIN_VALIDITY_SECONDS = 60L
@@ -81,6 +87,7 @@ class TenantSettings private constructor(
             val language = get("language")?.lowercase() ?: "uk"
             if (language !in LANGUAGES) errors += "language must be one of $LANGUAGES"
             val validity = validity(get("checkoutValiditySeconds"), errors)
+            val currencies = currencies(get("currencies"), errors)
 
             if (errors.isNotEmpty() || token == null || webhookUrl == null) return ParseResult.Invalid(errors)
             val itemCode = get("basketItemCode") ?: get("splitReceiverId")?.let { DEFAULT_ITEM_CODE }
@@ -95,8 +102,22 @@ class TenantSettings private constructor(
                     basketItemCode = itemCode,
                     splitReceiverId = get("splitReceiverId"),
                     basketFromInvoice = itemCode != null && get("basketFromInvoice").equals("true", ignoreCase = true),
+                    currencies = currencies,
                 ),
             )
+        }
+
+        private fun currencies(
+            value: String?,
+            errors: MutableList<String>,
+        ): Set<String> {
+            if (value == null) return setOf(UAH)
+            val listed = value.split(',').map { it.trim().uppercase() }.toSet()
+            if (!CURRENCIES.containsAll(listed)) {
+                errors += "currencies must be a comma-separated list of $CURRENCIES"
+                return setOf(UAH)
+            }
+            return listed
         }
 
         private fun merchantToken(

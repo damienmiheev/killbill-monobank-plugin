@@ -40,7 +40,7 @@ object ItemNames {
 
 /** Receipt item quantities: monobank changes only an item's quantity on a capture or refund. */
 object Quantities {
-    // UAH (the only currency the plugin takes) has two decimals: one unit is 100 minor units.
+    // Only a UAH charge carries the plugin's own items, and UAH has two decimals: one unit is 100 minor units.
     private const val UNIT_SCALE = 2
     const val UNIT_MINOR = 100L
 

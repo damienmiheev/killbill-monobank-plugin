@@ -88,6 +88,36 @@ class SchemaCheckIT {
     }
 
     @Test
+    fun `the migrations bring an earlier version's table to the shipped schema`() {
+        withDatabase { ds ->
+            applyDdl(ds)
+
+            fun execute(sql: String) = ds.connection.use { c -> c.createStatement().use { it.execute(sql) } }
+            execute("alter table monobank_transactions drop column converted_amount_minor") // 0.1.x
+            assertThat(SchemaCheck.missing(ds))
+                .containsExactly("column monobank_transactions.converted_amount_minor is missing")
+
+            val files = Path.of(System.getProperty("plugin.ddl")).resolveSibling("migration")
+            Files.list(files).use { all -> all.sorted().forEach { execute(Files.readString(it)) } }
+
+            assertThat(SchemaCheck.missing(ds)).isEmpty()
+            val check =
+                ds.connection.use { c ->
+                    c.createStatement().use {
+                        it
+                            .executeQuery(
+                                "select count(*) from pg_constraint " +
+                                    "where conname = 'monobank_transactions_converted_amount_ck'",
+                            ).use { found -> found.next() && found.getInt(1) == 1 }
+                    }
+                }
+            assertThat(check).isTrue()
+            // a fresh install whose tool runs the migrations as well
+            Files.list(files).use { all -> all.sorted().forEach { execute(Files.readString(it)) } }
+        }
+    }
+
+    @Test
     fun `the database itself refuses a second unresolved charge on an account`() {
         withDatabase { ds ->
             applyDdl(ds)

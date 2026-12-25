@@ -58,6 +58,9 @@ abstract class ServiceHarness {
     protected lateinit var receiver: HttpServer
     protected var clock = Instant.now()
     protected val tenantId = UUID.randomUUID()
+
+    /** The clock that measures how long an answer took; a test may make time fly. */
+    protected var nanoTime: () -> Long = System::nanoTime
     protected val settled = CopyOnWriteArrayList<TxRow>()
 
     protected lateinit var transactions: TransactionDao
@@ -119,6 +122,7 @@ abstract class ServiceHarness {
                 cipher,
                 metrics,
                 now,
+                nanoTime = { nanoTime() },
             ) { tenant, account, id ->
                 invoiceReader(tenant, account, id)
             }
@@ -165,10 +169,10 @@ abstract class ServiceHarness {
         }
     }
 
-    private fun newFake(): FakeMonobankAcquiring =
+    /** Like monobank's test merchant (receipts and split payments on), unless a test class needs another. */
+    protected open fun newFake(): FakeMonobankAcquiring =
         FakeMonobankAcquiring
             .builder()
-            // like monobank's test merchant: receipts and split payments on
             .fiscalization(true)
             .splitPayments(true)
             // a partial capture settles only when a test says so (monobank took more than 30 s live)
@@ -208,6 +212,10 @@ abstract class ServiceHarness {
         ) { null }
     }
 
+    /** The tenant's receipt items, as the fake's merchant needs them. */
+    protected open val basketConfig: String =
+        "org.killbill.billing.plugin.monobank.splitReceiverId=${SplitReceiver.DEFAULT.id}"
+
     /** More tenant settings, for a test class that needs them. */
     protected open val extraTenantConfig: String = ""
 
@@ -216,8 +224,7 @@ abstract class ServiceHarness {
             """
             org.killbill.billing.plugin.monobank.merchantToken=env:it
             org.killbill.billing.plugin.monobank.webhookUrl=http://127.0.0.1:${receiver.address.port}/hook
-            org.killbill.billing.plugin.monobank.splitReceiverId=${SplitReceiver.DEFAULT.id}
-            """.trimIndent() + "\n" + extraTenantConfig
+            """.trimIndent() + "\n" + basketConfig + "\n" + extraTenantConfig
         return TenantSettingsProvider(
             readRaw = { config },
             boundAlias = { "it" },
@@ -235,6 +242,7 @@ abstract class ServiceHarness {
     @BeforeEach
     fun freshClock() {
         clock = Instant.now()
+        nanoTime = System::nanoTime
         fake.setWebhookDelivery(WebhookDelivery.AUTOMATIC)
         // A job per test: its statement rate limit must not carry over from another test.
         reconcile = newReconcileJob()
@@ -285,6 +293,14 @@ abstract class ServiceHarness {
         return current
     }
 
+    protected fun awaitCard(pm: UUID) {
+        val deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos()
+        while (paymentMethods.find(pm)!!.cardStatus != CardStatus.ACTIVE) {
+            check(System.nanoTime() < deadline) { "card never saved" }
+            Thread.sleep(100)
+        }
+    }
+
     /** An account with a card saved through a paid hosted page. */
     protected fun cardHolder(): Pair<UUID, UUID> {
         val account = UUID.randomUUID()
@@ -306,11 +322,7 @@ abstract class ServiceHarness {
             )
         fake.payInvoice(hosted.invoiceId!!)
         awaitRow(hosted) { it.state == TxState.SUCCESS }
-        val deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos()
-        while (paymentMethods.find(pm)!!.cardStatus != CardStatus.ACTIVE) {
-            check(System.nanoTime() < deadline) { "card never saved" }
-            Thread.sleep(100)
-        }
+        awaitCard(pm)
         return account to pm
     }
 

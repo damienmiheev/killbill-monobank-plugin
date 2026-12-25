@@ -490,6 +490,7 @@ internal fun transactionProperties(row: TxRow): List<PluginProperty> =
         row.callerRef?.let { PluginProperty(Properties.CALLER_REF, it, false) },
         PluginProperty(Properties.REFERENCE, row.reference.toString(), false),
         PluginProperty(Properties.STATE, row.state.name, false),
+        row.convertedAmountMinor?.let { PluginProperty(Properties.CONVERTED_AMOUNT, it.toString(), false) },
         row
             .takeIf { it.type in STEPPED }
             ?.let { Baskets.amountStep(it.basket) }

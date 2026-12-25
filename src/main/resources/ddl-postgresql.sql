@@ -1,7 +1,7 @@
 -- Kill Bill monobank plugin schema (PostgreSQL).
 -- Applied by the operator; the plugin checks it on start and never creates or alters tables itself.
--- Nothing is released yet, so this file is still the whole schema. From the first release on, changes ship as
--- migration/V<yyyyMMddHHmm>__<what>.sql.
+-- The whole schema of this version, for a new installation. An existing one applies the files of migration/ (named
+-- V<yyyyMMddHHmm>__<what>.sql) it hasn't had yet: 0.2.0 brought the first.
 
 create table monobank_transactions (
     record_id              bigserial primary key,
@@ -35,6 +35,8 @@ create table monobank_transactions (
     next_settle_at         timestamptz,
     created_at             timestamptz  not null,
     updated_at             timestamptz  not null,
+    -- the hryvnia monobank took for a EUR or USD charge, or gave back for its refund, in kopiykas
+    converted_amount_minor bigint,
     constraint monobank_transactions_kb_transaction_id_uq unique (kb_transaction_id),
     constraint monobank_transactions_reference_uq unique (reference),
     constraint monobank_transactions_type_ck
@@ -43,6 +45,7 @@ create table monobank_transactions (
         check (state in ('SENDING', 'PENDING', 'UNKNOWN', 'SUCCESS', 'FAILED', 'CANCELED', 'REVIEW')),
     constraint monobank_transactions_amount_ck check (amount_minor >= 0),
     constraint monobank_transactions_processed_amount_ck check (processed_amount_minor >= 0),
+    constraint monobank_transactions_converted_amount_ck check (converted_amount_minor >= 0),
     constraint monobank_transactions_currency_ck check (currency ~ '^[A-Z]{3}$')
 );
 -- One monobank invoice belongs to at most one charge; captures, voids and refunds share their parent's invoice.

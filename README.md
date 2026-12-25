@@ -29,9 +29,12 @@ What it is built around:
   and refuses a new charge on an account while an earlier one is unresolved.
 - **No lost payments.** Webhooks are the fast path; `getPaymentInfo`, a reconcile job and Kill Bill's Janitor
   are the safety net. Hosted payments complete their Kill Bill invoice payment.
-- **Hryvnia only.** monobank converts USD and EUR to hryvnia when they are paid and cannot refund such saved-card
-  payments in full, so the plugin takes UAH only and refuses any other currency (`CURRENCY_NOT_SUPPORTED`) before
-  calling monobank. Accounts in other currencies use another payment plugin.
+- **Hryvnia, and euro or dollars if you ask for them.** monobank takes hryvnia for a payment in EUR or USD, at its
+  rate at that moment. With `currencies=UAH,EUR,USD` the plugin charges in them, keeps Kill Bill's books in the
+  payment's own currency, and refunds the same share of the hryvnia the customer paid. Not for merchants with fiscal
+  receipts or split payments, and holds stay UAH only. Try a small refund of a saved-card payment on your own
+  merchant first: that one hasn't been seen live yet (design A5). Any other currency is refused (`CURRENCY_NOT_SUPPORTED`)
+  before calling monobank.
 - **Card data stays at monobank.** Customers enter cards on monobank's page; the plugin keeps only monobank's
   token, encrypted, and never returns or logs it.
 
@@ -41,14 +44,15 @@ The full design, including the state machine and the threat model, is in [docs/d
 
 | Plugin | Kill Bill | Java (runtime) | Database |
 |---|---|---|---|
-| 0.1.x | 0.24.x (tested on 0.24.22) | 11 (Kill Bill 0.24's) | PostgreSQL |
+| 0.1.x, 0.2.x | 0.24.x (tested on 0.24.22) | 11 (Kill Bill 0.24's) | PostgreSQL |
 
 A monobank acquiring merchant token. Card saving (tokenisation) must be switched on for the merchant by monobank.
 
 ## Install
 
 1. Apply the schema to Kill Bill's database: [`src/main/resources/ddl-postgresql.sql`](src/main/resources/ddl-postgresql.sql)
-   (later versions add `migration/V…sql` files). The plugin never creates tables and refuses to start without them.
+   (upgrading: the files of [`src/main/resources/migration`](src/main/resources/migration) you don't have yet, before
+   the new version starts; 0.2.0 has one). The plugin never creates tables and refuses to start without them.
 2. Install the bundle from Maven Central
    (`io.github.damienmiheev:killbill-monobank-plugin:0.1.9`):
    `kpm install_java_plugin killbill-monobank --group-id=io.github.damienmiheev --artifact-id=killbill-monobank-plugin --version=0.1.9`,
@@ -101,6 +105,7 @@ org.killbill.billing.plugin.monobank.webhookUrl=https://example.com/webhooks/mon
 | `destination` | no | Default text on monobank's page and receipt. |
 | `language` | no | `uk` (default) or `en`. |
 | `checkoutValiditySeconds` | no | Lifetime of a hosted page. Default 3600. |
+| `currencies` | no | What the tenant charges in, separated by commas: `UAH`, `EUR`, `USD`. Default `UAH`. EUR and USD payments carry no receipt items. See the design, A5 "Converted charges". |
 | `basketItemCode` | no | When set, every payment carries a one-item basket (`merchantPaymInfo.basketOrder`) with this product code, unless the caller passes its own. Merchants with fiscal receipts or split payments need a basket. |
 | `splitReceiverId` | no | The split receiver every basket item goes to (merchants with split payments). Implies a basket. |
 | `basketFromInvoice` | no | `true`: a payment of a Kill Bill invoice (auto-pay, Kill Bill's retries, `POST /invoices/{id}/payments`) without the caller's `basketOrder` gets one item named after what the invoice charges (the plan's catalogue `prettyName`, or an external charge's description), 1 × the amount. Default `false`; ignored without a basket. Set Ukrainian `prettyName`s on your plans first. See the design, A5. |
@@ -121,9 +126,10 @@ Plugin properties (`pluginProperty=key=value` on Kill Bill's payment calls):
 | `initiationKind=client` | A saved-card charge made with the customer present (default `merchant`). |
 
 Transactions return `formUrl`, `tdsUrl` (3-D Secure), `invoiceId`, `expiresAt`, `callerRef`, `reference` and `state` as
-plugin properties, and `amountStep` (minor units) on a hold, purchase or capture with the plugin's own item: a part
-capture or refund of it must be a multiple of it (1 for the default item; `price ÷ gcd(price, 1000)` for an invoice's
-item, since monobank changes only an item's quantity and the plugin sends at most 3 decimals). `state` is the plugin's own state of the transaction: `SENDING`, `PENDING`, `UNKNOWN`, `REVIEW`,
+plugin properties, `convertedAmount` for a EUR or USD payment and its refunds (the kopiykas taken, or asked back
+whatever became of the refund), and `amountStep` (minor units) on a hold, purchase or capture with the plugin's own
+item: a part capture or refund of it must be a multiple of it (1 for the default item; `price ÷ gcd(price, 1000)` for
+an invoice's item, since monobank changes only an item's quantity and the plugin sends at most 3 decimals). `state` is the plugin's own state of the transaction: `SENDING`, `PENDING`, `UNKNOWN`, `REVIEW`,
 `SUCCESS`, `FAILED` or `CANCELED` (see the design, A4), in plugin info and in the answers to payment calls. It can
 differ from Kill Bill's transaction status after an operator fixes that status by hand: a FAILED transaction fixed to
 SUCCESS still says `FAILED` (the plugin refuses to refund it, since nothing was charged), and a REVIEW one keeps saying
@@ -163,7 +169,7 @@ credentials: keep it off the network or gate it. Names, meanings and the alerts 
 
 ## Payments that need an operator
 
-- **REVIEW**: monobank reported a different amount or currency than Kill Bill asked for, or held a purchase. The
+- **REVIEW**: monobank reported a different amount or currency than Kill Bill asked for (hryvnia for a EUR or USD payment is expected), or held a purchase. The
   Kill Bill transaction stays `UNKNOWN` and the plugin stores monobank's invoice id and status. Fix the transaction
   in Kill Bill (admin API); the reconcile job then closes the plugin's row in the same state.
 - **state_conflict**: Kill Bill and monobank disagree on a final state, or monobank reports success for a charge the
@@ -171,7 +177,7 @@ credentials: keep it off the network or gate it. Names, meanings and the alerts 
 - **unexpected_reversal**: a refund or chargeback the plugin did not start (made in monobank's portal).
 - **holdsNearExpiry**: holds made more than 7 days ago that are neither captured nor voided; monobank releases them
   at 9.
-- **operationStale**: a capture, void or refund monobank has not finished after 24 hours; it is held for review
+- **operationStale**: a capture, void or refund monobank has not finished after 24 hours, or a refund of a EUR or USD payment with no known outcome by then; it is held for review
   because it blocks the next operation on that payment.
 
 ## Security

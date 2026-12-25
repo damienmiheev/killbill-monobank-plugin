@@ -47,6 +47,9 @@ class Properties(
         /** A part capture's or refund's amount step of a one-item basket (minor units; design A5). */
         const val AMOUNT_STEP = "amountStep"
 
+        /** The kopiykas monobank took for a EUR or USD charge, or gave back for its refund (design A5). */
+        const val CONVERTED_AMOUNT = "convertedAmount"
+
         /** The plugin's own state of the transaction ([io.github.damienmiheev.killbill.monobank.db.TxState] name). */
         const val STATE = "state"
     }

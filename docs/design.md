@@ -36,9 +36,9 @@ It maps Kill Bill's payment API onto monobank with **one Kill Bill transaction p
 
 Kill Bill drives recurring billing; the plugin only moves money.
 
-**Hryvnia only.** The plugin takes UAH only (owner's decision, 2026-11-12). monobank accepts UAH, USD and EUR, but converts USD and EUR to hryvnia when they are paid (Ukrainian law; seen live: 1.00 EUR became 50.48 UAH), and a converted saved-card payment cannot be refunded in full (seen live by the SDK: refunds are checked against the euro basket while the money is hryvnia). A payment in any other currency is refused before calling monobank (`CURRENCY_NOT_SUPPORTED`, CANCELED → PLUGIN_FAILURE); accounts in other currencies use another payment plugin (for example Stripe).
+**Currencies.** The tenant setting `currencies` lists what the tenant charges in: `UAH` (the default) and, when added, `EUR` and `USD`, the three monobank accepts. A PURCHASE in any other currency is refused before calling monobank (`CURRENCY_NOT_SUPPORTED`, CANCELED → PLUGIN_FAILURE); so is every AUTHORIZE that isn't in UAH, whatever the setting (monobank holds hryvnia only). Before 0.2.0 the plugin took UAH only. EUR and USD are **converted charges**, with their own rules in A5: monobank takes hryvnia for them, at its rate at the moment of payment.
 - The currency is still sent as its ISO 4217 numeric code (`ccy`) and amounts use the currency's minor-unit exponent, in one place (`Money`), so nothing assumes 2 decimals.
-- CAPTURE, VOID and REFUND must use the currency of the transaction they act on (so a USD or EUR payment made before the plugin became UAH-only can still be captured, voided or refunded). A webhook or status whose `ccy` differs from the row's goes to REVIEW.
+- CAPTURE, VOID and REFUND must use the currency of the transaction they act on (so a payment can still be refunded after its currency is taken out of the setting). A webhook or status whose `ccy` differs from the row's goes to REVIEW, except hryvnia for a converted charge (A5).
 
 ## A2. Platform, language, build
 
@@ -91,7 +91,8 @@ Costs, accepted:
 | `caller_ref` | The caller's own ID for this payment (property `callerRef`, e.g. a checkout ID). Stored and returned as a property. |
 | `invoice_id` | monobank's invoice. CAPTURE, VOID and REFUND carry their parent's. Partial unique index on (`invoice_id`) where the type is AUTHORIZE or PURCHASE. |
 | `amount_minor`, `currency` | What Kill Bill asked for. |
-| `processed_amount_minor` | What monobank reports for this operation. A refund never changes its parent's value. A charge held for REVIEW keeps here the amount monobank took or holds: only when monobank says the money was taken or held (`success`, `hold`), the amount is not negative and is in the row's currency (otherwise null; always null for `operation_stale`); a charge always reports its own `amount_minor` to Kill Bill and caps refunds by it, during the review and after an operator settles it. |
+| `processed_amount_minor` | What monobank reports for this operation, always in the row's currency: a converted charge that settled, and its refund, keep the row's own `amount_minor`, never the hryvnia monobank reports (A5). A refund never changes its parent's value. A charge held for REVIEW keeps here the amount monobank took or holds: only when monobank says the money was taken or held (`success`, `hold`), the amount is not negative and is in the row's currency (otherwise null; always null for `operation_stale`); a charge always reports its own `amount_minor` to Kill Bill and caps refunds by it, during the review and after an operator settles it. |
+| `converted_amount_minor` | For a charge in EUR or USD, the kopiykas monobank took; for its refund, the kopiykas asked back (A5). Null for UAH, and until monobank tells. New in 0.2.0. |
 | `state` | `SENDING`, `PENDING`, `UNKNOWN`, `SUCCESS`, `FAILED`, `CANCELED`, `REVIEW` (A4) |
 | `kb_settled_at` | When Kill Bill was last brought in line with a final state. Null means there is still work to do (A6). |
 | `mono_status`, `mono_modified_at` | The raw monobank status and `modifiedDate` of the last applied event. |
@@ -148,10 +149,10 @@ monobank documents **no idempotency key**. Two calls with the same `reference` o
 | `success` (PURCHASE, CAPTURE, REFUND), `hold` (AUTHORIZE) | SUCCESS | PROCESSED |
 | `created` / `processing`, a hosted `formUrl`, or a `tdsUrl` | PENDING | PENDING |
 | `failure` or `expired`, a card decline, `TOKEN_NOT_FOUND`, `NO_ACTIVE_CARD` | FAILED | **ERROR → PAYMENT_FAILURE**, with the code |
-| The request was refused for our own reasons: HTTP 4xx validation, a currency other than UAH, more decimals than the currency allows, `PREVIOUS_CHARGE_UNRESOLVED`, missing config | CANCELED | **CANCELED → PLUGIN_FAILURE** |
+| The request was refused for our own reasons: HTTP 4xx validation, a currency the tenant doesn't charge in, more decimals than the currency allows, `PREVIOUS_CHARGE_UNRESOLVED`, missing config | CANCELED | **CANCELED → PLUGIN_FAILURE** |
 | The request **was not sent**: connect refused, DNS or TLS handshake failure | CANCELED | CANCELED → PLUGIN_FAILURE (safe to retry) |
 | The request **may have been sent** with no answer: read timeout, reset after the write, HTTP 5xx | UNKNOWN | **UNDEFINED → UNKNOWN**, never a failure |
-| The amount or currency monobank reports doesn't match the row | REVIEW | UNDEFINED → UNKNOWN, plus an alert |
+| The amount or currency monobank reports doesn't match the row (for a converted charge, by the rule in A5) | REVIEW | UNDEFINED → UNKNOWN, plus an alert |
 
 `TOKEN_NOT_FOUND` also marks the payment method's card `FAILED`, so later charges fail fast without calling monobank.
 
@@ -163,8 +164,8 @@ monobank documents **no idempotency key**. Two calls with the same `reference` o
   - Not found: the row **stays UNKNOWN**. It is re-checked at 15 minutes, 1 hour and 6 hours. At 24 hours with no trace it becomes FAILED and raises `unknown_closed`, so an operator double-checks it.
   - Meanwhile the guard in step 1 blocks a second charge.
   - The charge's own webhook still matches by `reference`, because the row exists before the call. That resolves most cases long before the statement does.
-  - Statement calls are made only for these rows, one window per tenant per run, at most once a minute.
-- **UNKNOWN refunds and voids** follow the same rule, matched by `extRef` in `cancelList`.
+  - The reconcile job makes statement calls only for these rows and for converted payments whose status fails for good (A5), at most one per tenant a minute.
+- **UNKNOWN refunds and voids** follow the same rule, matched by `extRef` in `cancelList`; a refund of a converted charge goes to REVIEW instead of FAILED (A5).
 - **PENDING captures, voids and refunds** that monobank has not finished after 24 hours go to REVIEW and raise `operation_stale`: they would otherwise block the next operation on that payment without anyone noticing.
 - **REVIEW** waits for an operator. Kill Bill's `fixPaymentTransactionState` (staff, through the caller's admin) closes it; the reconcile job reads that Kill Bill status and closes the plugin row in the same state (settled). The row keeps monobank's invoice id and status so the operator can find the payment, and the amount monobank took or holds (when it says so, in the row's currency) so the operator sees what to settle or refund.
 - **WRONG_CANCEL_AMOUNT** on a refund or void is a rejection: the row is CANCELED (nothing was cancelled by this call). The refund guard counts only refunds in SUCCESS, PENDING, SENDING, UNKNOWN or REVIEW, and a refund whose earlier attempt is still unresolved blocks a new one on the same invoice, so a retry can never refund twice.
@@ -220,6 +221,27 @@ monobank documents **no idempotency key**. Two calls with the same `reference` o
   Rows stored by earlier versions (`{"default": …, "items": […]}`, no `invoice` flag) work exactly as before: the default item, or the caller's items. (A consumer that sent its own single item before turning `basketFromInvoice` on still passes `basketOrder` for a part refund of those payments.)
 - **REFUND** calls `cancel` with `amount` (partial or full) and `extRef` = the refund row's `reference`. The response (`processing`, `success`, `failure`) maps through A4. A pending refund is settled from the `cancelList` entry carrying our `extRef`.
 
+### Converted charges (EUR and USD)
+
+monobank creates an invoice in EUR or USD, and the customer pays hryvnia at monobank's rate at that moment (Ukrainian law). What it then reports (seen live, on a merchant without receipts or split payments and on the test merchant):
+- `invoice/status`, the webhook and the statement give the **hryvnia** amount with `ccy` 980 (1.00 EUR → 47.87 UAH). Before payment they give the invoice's own amount and currency.
+- The answer to a saved-card charge gives the amount and currency of the request.
+- Refunds are in hryvnia. After one, monobank's test merchant answers `invoice/status` with 500 `INTERNAL_ERROR` for that invoice, for good (2026-11-12); a merchant without receipts or split payments answered it correctly after refunds made in monobank's cabinet (2026-12-24). The statement lists the refunds in both cases, without our `extRef`.
+
+A **converted charge** is a PURCHASE in a currency other than UAH. Everything else about it is as for hryvnia: one call per transaction, the state machine, saved cards, webhooks, the reconcile job.
+
+**Accepting it as paid.** When monobank says it took the money, the amount is right when it is exactly the row's amount in the row's currency, or hryvnia at a believable rate: from 10 to 1000 hryvnias per euro or dollar. The range is wide on purpose: the plugin doesn't know monobank's rate and doesn't guess it, it only refuses an answer in the wrong unit. That the payment is ours rests, as always, on the signature, the merchant's token and the invoice id. Anything else goes to REVIEW. A UAH charge is still accepted only at exactly its own amount.
+
+**What Kill Bill is told** is the row's own amount and currency, for the charge and for its refunds. The kopiykas behind it are kept in `converted_amount_minor` and shown as the property `convertedAmount`: on a charge what monobank took (from the first status, webhook or poll that says so; also when the charge is held for review), on a refund what the plugin asked monobank to give back.
+
+**No receipt items.** monobank refuses other currencies on a merchant with split payments ("split payments are allowed only for UAH"), and with receipts it can't give back a converted saved-card payment in full (it checks the refund against the items in euro cents while the money is hryvnia). So a converted charge is sent without `basketOrder`, even when the tenant sends baskets, and so are its refunds; its transactions carry no `amountStep`. The page text is chosen as for any charge, the invoice item's name included. A caller's `basketOrder` for a converted charge or its refund is refused (`INVALID_BASKET`). **A merchant with fiscal receipts or split payments can't charge in EUR or USD.**
+
+**Refunding it.** Kill Bill asks in the charge's currency, monobank wants hryvnia. The customer gets back the same share of the hryvnia they paid, whatever today's rate is. With P = the kopiykas taken, T = the charge, R = the refunds counted so far (every one that isn't FAILED or CANCELED), S = the kopiykas they sent and x = this refund, the plugin sends `round(P × (R + x) / T) − S`, half up. Refunds that add up to T therefore give back exactly P. It is worked out after the refund is claimed, so no other refund of the payment can change R or S meanwhile. P is the stored amount; when none is stored, or the stored one is outside the believable range (a charge an operator accepted from REVIEW), `invoice/status` is asked, or the statement when the status fails with 500 `INTERNAL_ERROR` and there is time. When monobank doesn't tell it, or tells it too late for Kill Bill's 30 s, or the database fails before the call, nothing is sent and the refund is CANCELED with `REFUND_AMOUNT_UNKNOWN`, so it may simply be tried again. The share is stored right before the call, only while the refund is still SENDING; so a refund that is lost without one was never sent, and the reconcile job closes it as CANCELED too. When an earlier refund that counts has no stored amount (set by hand in the database), later ones are refused the same way: fill in its `converted_amount_minor`, or refund the rest in monobank's cabinet.
+
+**Settling the refund** is as for hryvnia, from the `cancelList` entry with our `extRef`. When `invoice/status` fails with 500 `INTERNAL_ERROR`, the reconcile job (never Kill Bill's own reads) finds the refund in the statement. It takes the charge's entry, strikes out one entry for each of the payment's refunds that already succeeded, and looks at those made since this refund was asked for (less a minute for the clocks). One, of exactly its kopiykas: SUCCESS. None: it is looked at again. Anything else means money went back that the plugin didn't send, from monobank's cabinet, and the statement can't say which entry is ours: REVIEW. A charge that is still open when its status fails for good (its webhooks lost, then a refund in the cabinet) is settled from the statement too. A card whose page can only be read from the statement gets no token from it, and is given up (FAILED) a day after the charge. A refund with an unknown outcome is never closed as FAILED after 24 hours, as a UAH one is: it goes to REVIEW (`OPERATION_STALE`), because it may have been made without a trace of our reference.
+
+**Not seen yet:** a refund through the API of a saved-card charge in EUR or USD on a live merchant without receipts (page payments were refunded there from monobank's cabinet). If monobank refuses it, the refund is CANCELED with monobank's code and nothing is given back; refund it in the cabinet.
+
 ### Receipt items from the invoice
 
 For a merchant with fiscal receipts, a charge that Kill Bill starts by itself (auto-pay, a retry) has no caller to pass `basketOrder`, and the default item ("Payment, 2290 × 1.00") reads badly on a receipt. With the tenant setting `basketFromInvoice=true` the plugin builds the item from the Kill Bill invoice the payment pays.
@@ -252,7 +274,7 @@ Credit used by the invoice (CBA_ADJ), an earlier part payment, or a part payment
 **`getPaymentInfo`** returns one entry per Kill Bill transaction of the payment, built from `monobank_transactions`.
 - Rows that are PENDING, or UNKNOWN with an invoice ID, are first refreshed from `invoice/status` through the same forward-only update a webhook uses.
 - Kill Bill calls it from its Janitor and whenever a payment is read with `withPluginInfo=true`. A lost webhook is therefore always recoverable by reading the payment.
-- Each entry carries the properties `formUrl`, `tdsUrl`, `invoiceId`, `expiresAt`, `callerRef` (each when set), `reference` and `state`, the row's state (A4) by its name: `SENDING`, `PENDING`, `UNKNOWN`, `REVIEW`, `SUCCESS`, `FAILED` or `CANCELED`.
+- Each entry carries the properties `formUrl`, `tdsUrl`, `invoiceId`, `expiresAt`, `callerRef`, `convertedAmount` (A5) (each when set), `reference` and `state`, the row's state (A4) by its name: `SENDING`, `PENDING`, `UNKNOWN`, `REVIEW`, `SUCCESS`, `FAILED` or `CANCELED`.
 - The same properties are on the answers to payment calls (one builder for both).
 - `state` is the plugin's truth, not Kill Bill's. After an operator fixes a FAILED row's Kill Bill transaction to SUCCESS by hand (Kaui's "fix state"; Kill Bill's Janitor leaves a final status alone), the transaction reads SUCCESS with `state` FAILED, and a refund of it is refused (nothing was charged; existing behaviour that `state` makes visible). A REVIEW row fixed in Kill Bill keeps reading REVIEW until the reconcile job closes it in Kill Bill's state (A4).
 - **The rule for callers:** a payment is refundable only when its PURCHASE (or, for a hold, its CAPTURE) carries `state` = `SUCCESS`; a missing `state` or any other value is not refundable.
@@ -355,6 +377,7 @@ The database is reachable, the tables are present and the reconcile job has run 
 | `redirectUrl`, `destination`, `language` | no | Defaults for hosted pages (`language` `uk`). |
 | `checkoutValiditySeconds` | no | Default 3600. |
 | `basketItemCode`, `splitReceiverId` | no | Receipt items (A5): the item code and split receiver of every basket item. Either one switches baskets on (`splitReceiverId` alone uses the code `payment`). |
+| `currencies` | no | What the tenant charges in, separated by commas: `UAH`, `EUR`, `USD`. Default `UAH`. EUR and USD are converted charges (A5); not for merchants with receipts or split payments. |
 | `basketFromInvoice` | no | `true`: a charge that pays a Kill Bill invoice gets its item from the invoice (A5, "Receipt items from the invoice"). Default `false`; ignored without baskets. |
 
 There is no global fallback token. A tenant without valid config can't make payments and reports unhealthy.
@@ -376,7 +399,7 @@ There is no global fallback token. A tenant without valid config can't make paym
 | Asset | Threat | Mitigation |
 |---|---|---|
 | Money | Double charge after a timeout or retry | A4: one monobank call per Kill Bill transaction; an unknown outcome is UNKNOWN, never FAILED; a new charge on the account is refused while one is unresolved. |
-| Money | A forged webhook marks an unpaid payment as paid | Signature with the tenant's merchant key over the raw body; the invoice ID must match the row; amount and currency are checked (REVIEW on mismatch). |
+| Money | A forged webhook marks an unpaid payment as paid | Signature with the tenant's merchant key over the raw body; the invoice ID must match the row; amount and currency are checked (REVIEW on mismatch; for a converted charge the hryvnia amount is checked only against the wide range in A5). |
 | Money | A replayed genuine webhook | Deduplicated by body hash; forward-only state; settling checks Kill Bill's state first. |
 | Money | An API caller fakes success through plugin properties | No property can mark anything paid or set a token. Success comes only from monobank: a response, a verified webhook or a status poll. |
 | Money | VOID used as a hidden refund | VOID only releases an uncaptured hold. |
@@ -471,7 +494,8 @@ Cases:
 - payment method deletion, including the same card saved twice;
 - an unexpected reversal;
 - two Kill Bill nodes running the reconcile job at once → one charge, one settle;
-- payments in EUR or USD refused before monobank is called, and a capture or refund in the wrong currency refused;
+- payments in a currency outside the tenant's `currencies`, and holds in EUR or USD, refused before monobank is called; a capture or refund in the wrong currency refused;
+- converted charges (A5): a hosted page and a saved card in EUR settle from the answer, the webhook, the status and the statement; what Kill Bill is told stays in EUR; part refunds add up to the hryvnia paid; a full refund; a refund CANCELED with nothing sent while monobank doesn't tell the hryvnia, then tried again; a refund settles, and a lost refund answer too, with monobank's status working and failing after a refund; a lost refund goes to REVIEW after 24 h, and is never taken for a refund made in the cabinet; one that stopped before the call is closed as not sent; an answer in the wrong unit goes to REVIEW; no items are sent;
 - a tenant without config;
 - receipt items from the invoice (A5): an auto-pay renewal, a Kill Bill retry and a hosted invoice payment carry the invoice's item at the fake (the plan's `prettyName`, or its name without one; 1 × the amount; the page text); an invoice partly paid by credit and one in kopecks carry the amount paid; an external charge is named by its description (control characters cleaned); several charge lines give one item with the names joined; an adjustment linked to another invoice's item names nothing; an unreadable invoice and another account's invoice fall back to the default item and count `basketFallback`; a payment without an invoice gets the default item and counts nothing; the caller's `basketOrder` wins; the setting off, or on without baskets, changes nothing;
 - captures and refunds: a full and a part refund (quantity = amount ÷ sum) of an invoice item, a partial capture then a part refund of it, an amount off the step refused before monobank, `amountStep` in plugin info; a caller's single item (also with a 4-decimal quantity) repeated in full and refused in part without `basketOrder`, as before; rows stored by 0.1.4 (default and caller) as before; names cut without splitting a surrogate pair; bidi and zero-width characters taken out of invoice names.
