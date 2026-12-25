@@ -166,4 +166,49 @@ class InvoiceBasketTest {
         assertThat(fallback(invoice(line(InvoiceItemType.EXTERNAL_CHARGE, "10", description = " \n ")), 1000))
             .contains("no name")
     }
+
+    @Test
+    fun `names are translated before they are cleaned and joined, and an empty translation is no translation`() {
+        val inv =
+            invoice(
+                line(InvoiceItemType.RECURRING, "10", "a", "А, 1 місяць"),
+                line(InvoiceItemType.FIXED, "10", "b", "Б"),
+                line(InvoiceItemType.EXTERNAL_CHARGE, "10", description = "В"),
+            )
+        val texts = mapOf("А, 1 місяць" to " A,  1 month", "Б" to " ")
+        val basket = InvoiceBaskets.build(inv, settings, account, uah(3000)) { texts[it] ?: it }
+        assertThat((basket as InvoiceBasket.Built).item.name).isEqualTo("A, 1 month; Б; В")
+    }
+
+    @Test
+    fun `the image is the plan's, else the product's, and only when every charge line has the same`() {
+        val prefix = TenantSettings.PREFIX
+        val withIcons =
+            (
+                TenantSettings.parse(
+                    listOf(
+                        "${prefix}merchantToken=t",
+                        "${prefix}webhookUrl=https://example.com/h",
+                        "${prefix}basketItemCode=c",
+                        "${prefix}itemIcon.monitoring=https://example.com/product.png",
+                        "${prefix}itemIcon.year=https://example.com/plan.png",
+                    ).joinToString("\n"),
+                    null,
+                ) { null } as TenantSettings.ParseResult.Valid
+            ).settings
+
+        fun icon(vararg lines: InvoiceView.Line) =
+            (InvoiceBaskets.build(invoice(*lines), withIcons, account, uah(1000)) as InvoiceBasket.Built).item.icon
+
+        val month = line(InvoiceItemType.RECURRING, "10", "month", product = "monitoring")
+        val year = line(InvoiceItemType.RECURRING, "10", "year", product = "monitoring")
+        val other = line(InvoiceItemType.EXTERNAL_CHARGE, "10", description = "Setup")
+        assertThat(icon(month)).isEqualTo("https://example.com/product.png")
+        assertThat(icon(year)).isEqualTo("https://example.com/plan.png")
+        assertThat(icon(month, month.copy(id = UUID.randomUUID()))).isEqualTo("https://example.com/product.png")
+        assertThat(icon(month, year)).isNull()
+        assertThat(icon(month, other)).isNull()
+        assertThat(icon(other)).isNull()
+        assertThat(built(invoice(month), 1000).icon).isNull()
+    }
 }

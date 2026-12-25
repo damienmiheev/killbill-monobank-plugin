@@ -312,6 +312,7 @@ class KillBillStack(
     fun createAccount(
         tenant: TestTenant,
         currency: String = "UAH",
+        locale: String? = null,
     ): String {
         val body =
             JSON.writeValueAsString(
@@ -319,7 +320,8 @@ class KillBillStack(
                     "name" to "Test customer",
                     "currency" to currency,
                     "externalKey" to UUID.randomUUID().toString(),
-                ),
+                    "locale" to locale,
+                ).filterValues { it != null },
             )
         val response = post("/1.0/kb/accounts", body, "application/json", tenant)
         check(response.status == 201) { "account creation failed: ${response.status} ${response.body}" }

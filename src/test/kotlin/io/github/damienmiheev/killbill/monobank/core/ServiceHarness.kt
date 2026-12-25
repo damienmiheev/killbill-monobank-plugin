@@ -84,7 +84,29 @@ abstract class ServiceHarness {
     /** Kill Bill's invoices, as a test sets them up (the plugin reads them for receipt items). */
     @Volatile
     protected var invoiceReader: (UUID, UUID, UUID) -> InvoiceView = { _, _, id -> error("no invoice $id") }
-    private val invoices = InvoiceReader { tenant, account, id -> invoiceReader(tenant, account, id) }
+
+    /** Kill Bill's translations: accounts' locales and the tenant's `CATALOG_TRANSLATION_<locale>` texts. */
+    protected val locales = java.util.concurrent.ConcurrentHashMap<UUID, String>()
+    protected val tenantValues = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    @Volatile
+    protected var translationReadHook: () -> Unit = {}
+    private val translations =
+        object : TranslationSource {
+            override fun accountLocale(
+                tenantId: UUID,
+                accountId: UUID,
+            ): String? {
+                translationReadHook()
+                return locales[accountId]
+            }
+
+            override fun tenantValue(
+                tenantId: UUID,
+                accountId: UUID,
+                key: String,
+            ): String? = tenantValues[key]
+        }
 
     @BeforeAll
     fun start() {
@@ -123,9 +145,9 @@ abstract class ServiceHarness {
                 metrics,
                 now,
                 nanoTime = { nanoTime() },
-            ) { tenant, account, id ->
-                invoiceReader(tenant, account, id)
-            }
+                invoices = { tenant, account, id -> invoiceReader(tenant, account, id) },
+                catalogNames = CatalogNames(translations, CatalogNames.DEFAULT_LOCALE),
+            )
         cards = CardService(paymentMethods, clients, tenants, cipher, metrics)
         val settler =
             object : TransactionSettler {

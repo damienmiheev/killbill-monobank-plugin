@@ -58,7 +58,8 @@ object Baskets {
 
     /**
      * Parses the caller's basket: a JSON array of `{name, qty, sum, code}` with optional `splitReceiverId`, `unit`,
-     * `tax` (array of ids) and `uktzed`. The item totals (`sum × qty`) must add up to the amount.
+     * `tax` (array of ids), `uktzed` and `icon` (an https link to the image). The item totals (`sum × qty`) must add
+     * up to the amount.
      */
     fun fromProperty(
         json: String?,
@@ -77,7 +78,8 @@ object Baskets {
 
     /**
      * The basket as stored on a row, to rebuild the items of later captures and refunds: the items and their [Kind]
-     * (`default` and, from 0.1.6, `invoice` flags; a row of 0.1.4 has only `default`).
+     * (`default` and, from 0.1.6, `invoice` flags; a row of 0.1.4 has only `default`). The image is left out: a
+     * capture's or refund's item has no such field.
      */
     fun toJson(
         items: List<BasketItem>?,
@@ -238,6 +240,10 @@ object Baskets {
         node.path("unit").takeIf { it.isTextual }?.let { builder.unit(it.asText()) }
         node.path("uktzed").takeIf { it.isTextual }?.let { builder.uktzed(it.asText()) }
         node.path("tax").takeIf { it.isArray }?.let { taxes -> builder.tax(taxes.map { it.asInt() }) }
+        node.path("icon").takeIf { it.isTextual }?.asText()?.let { icon ->
+            require(TenantSettings.isHttpsLink(icon)) { "a basketOrder item's icon must be an absolute https URL" }
+            builder.icon(icon)
+        }
         return builder.build()
     }
 }

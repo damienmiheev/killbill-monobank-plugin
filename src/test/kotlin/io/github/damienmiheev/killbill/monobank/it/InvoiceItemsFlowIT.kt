@@ -43,7 +43,8 @@ class InvoiceItemsFlowIT {
         tenant =
             stack.moneyTenant(
                 "org.killbill.billing.plugin.monobank.splitReceiverId=${SplitReceiver.DEFAULT.id}\n" +
-                    "org.killbill.billing.plugin.monobank.basketFromInvoice=true",
+                    "org.killbill.billing.plugin.monobank.basketFromInvoice=true\n" +
+                    "org.killbill.billing.plugin.monobank.itemIcon.monitoring=$ICON",
             )
         // A plugin failure is retried by Kill Bill a minute later, once (the tenant's own setting).
         val config =
@@ -83,8 +84,8 @@ class InvoiceItemsFlowIT {
             ?.asText()
 
     /** An account whose default payment method has a card saved by a first hosted payment (no invoice). */
-    private fun customerWithCard(): String {
-        val account = stack.createAccount(tenant)
+    private fun customerWithCard(locale: String? = null): String {
+        val account = stack.createAccount(tenant, locale = locale)
         val pm = stack.addPaymentMethod(tenant, account)
         val first =
             stack.pay(
@@ -188,18 +189,7 @@ class InvoiceItemsFlowIT {
         ) { json.readTree(it.body).path("amount").asLong() == 99000L }
         subscribe(account, "retry-month")
         awaitWallet(99000, 1)
-        val now =
-            stack
-                .get("/1.0/kb/test/clock", tenant)
-                .json()
-                .path("currentUtcTime")
-                .asText()
-        val later =
-            java.time.Instant
-                .parse(now)
-                .plus(Duration.ofMinutes(2))
-        assertThat(stack.post("/1.0/kb/test/clock?requestedDate=$later", "", "application/json", tenant).status)
-            .isIn(200, 201, 204)
+        moveClock(Duration.ofMinutes(2))
         val retried = awaitWallet(99000, 2)
         assertThat(
             retried.map {
@@ -276,8 +266,96 @@ class InvoiceItemsFlowIT {
         assertThat(stack.payment(tenant, paymentId, withPluginInfo = true).prop("amountStep")).isEqualTo("99")
     }
 
+    private fun translate(
+        locale: String,
+        name: String,
+    ) {
+        val uploaded =
+            stack.post(
+                "/1.0/kb/invoices/catalogTranslation/$locale?deleteIfExists=true",
+                "Моніторинг,\\ 1\\ місяць=$name",
+                "text/plain; charset=utf-8",
+                tenant,
+            )
+        assertThat(uploaded.status).describedAs(uploaded.body).isEqualTo(201)
+    }
+
+    private fun moveClock(by: Duration) {
+        val now =
+            stack
+                .get("/1.0/kb/test/clock", tenant)
+                .json()
+                .path("currentUtcTime")
+                .asText()
+        val later =
+            java.time.Instant
+                .parse(now)
+                .plus(by)
+        assertThat(stack.post("/1.0/kb/test/clock?requestedDate=$later", "", "application/json", tenant).status)
+            .isIn(200, 201, 204)
+    }
+
+    @Test
+    fun `each account reads its own language, renewals too, and a refund keeps the name of its charge`() {
+        translate("en", "Monitoring, 1 month")
+        translate("uk", "Моніторинг на місяць")
+        val english = customerWithCard("en")
+        subscribe(english, "local-month")
+        val first = awaitWallet(77000, 1).single()
+        assertThat(first.path("destination").asText()).isEqualTo("Monitoring, 1 month")
+        val item = first.path("basketOrder").single()
+        assertThat(item.path("name").asText()).isEqualTo("Monitoring, 1 month")
+        assertThat(item.path("icon").asText()).isEqualTo(ICON)
+
+        subscribe(customerWithCard("uk_UA"), "local-month")
+        assertThat(awaitWallet(77000, 2).last().path("destination").asText()).isEqualTo("Моніторинг на місяць")
+
+        // Kill Bill renews both by itself, after the English text changed
+        translate("en", "Watching, 1 month")
+        moveClock(Duration.ofDays(32))
+        assertThat(
+            awaitWallet(77000, 4).drop(2).map {
+                it
+                    .path("basketOrder")
+                    .single()
+                    .path("name")
+                    .asText()
+            },
+        ).containsExactlyInAnyOrder("Watching, 1 month", "Моніторинг на місяць")
+
+        // the first charge is refunded under the name it was charged with
+        val paymentId =
+            stack
+                .get("/1.0/kb/accounts/$english/payments", tenant)
+                .json()
+                .filter { it.path("purchasedAmount").decimalValue().compareTo(java.math.BigDecimal("770")) == 0 }
+                .minBy {
+                    it
+                        .path("transactions")
+                        .first()
+                        .path("effectiveDate")
+                        .asText()
+                }.path("paymentId")
+                .asText()
+        val refund = stack.followUp(tenant, paymentId, "REFUND", "77.00")
+        assertThat(refund.status).describedAs(refund.body).isEqualTo(201)
+        val back = json.readTree(fake.requests().last { it.path == MonobankPaths.INVOICE_CANCEL }.body)
+        val returned = back.path("items").single()
+        assertThat(returned.path("name").asText()).isEqualTo("Monitoring, 1 month")
+        assertThat(returned.path("qty").decimalValue()).isEqualByComparingTo("0.1")
+        assertThat(returned.has("icon")).isFalse()
+        stack.awaitPayment(tenant, paymentId) {
+            it
+                .path("transactions")
+                .last()
+                .path("status")
+                .asText() == "SUCCESS"
+        }
+    }
+
     private companion object {
         const val POLL_MS = 300L
+        const val ICON = "https://example.com/monitoring.png"
         const val BROADCAST_MS = 6000L
 
         val CATALOG =
@@ -298,10 +376,12 @@ class InvoiceItemsFlowIT {
                 ${plan("pretty-month", "Seqra Monitoring, 1 місяць", "2290.00")}
                 ${plan("plain-month", null, "49.00")}
                 ${plan("retry-month", "Retry plan", "990.00")}
+                ${plan("local-month", "Моніторинг, 1 місяць", "770.00")}
               </plans>
               <priceLists>
                 <defaultPriceList name="DEFAULT"><plans>
                   <plan>pretty-month</plan><plan>plain-month</plan><plan>retry-month</plan>
+                  <plan>local-month</plan>
                 </plans></defaultPriceList>
               </priceLists>
             </catalog>

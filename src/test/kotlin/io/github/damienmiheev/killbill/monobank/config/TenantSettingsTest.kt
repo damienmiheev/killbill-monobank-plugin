@@ -307,4 +307,31 @@ class TenantSettingsTest {
         assertThat(valid(*base, "${prefix}basketItemCode=c", "${prefix}basketFromInvoice=yes").basketFromInvoice)
             .isFalse()
     }
+
+    @Test
+    fun `item images are https links by plan or product name`() {
+        val base = arrayOf("${prefix}merchantToken=t", "${prefix}webhookUrl=https://example.com/h")
+        assertThat(valid(*base).itemIcons).isEmpty()
+        assertThat(
+            valid(
+                *base,
+                "${prefix}itemIcon.monitoring= https://example.com/a.png?x=1,2 ",
+                "${prefix}itemIcon.audit-once=https://example.com/b.png",
+                "${prefix}itemIcon.none=",
+            ).itemIcons,
+        ).isEqualTo(
+            mapOf("monitoring" to "https://example.com/a.png?x=1,2", "audit-once" to "https://example.com/b.png"),
+        )
+        for (wrong in listOf(
+            "http://example.com/a.png",
+            "/a.png",
+            "https:///a.png",
+            "data:image/png;base64,AA",
+            "x y",
+        )) {
+            assertThat(errors(*base, "${prefix}itemIcon.monitoring=$wrong"))
+                .containsExactly("itemIcon.monitoring must be an absolute https URL")
+        }
+        assertThat(errors(*base, "${prefix}itemIcon.=https://example.com/a.png").single()).contains("needs a plan")
+    }
 }

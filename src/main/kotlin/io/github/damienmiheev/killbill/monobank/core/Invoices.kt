@@ -91,13 +91,15 @@ object InvoiceBaskets {
     /**
      * The one item of a charge that pays [invoice] (design A5, "Receipt items from the invoice"): named after what the
      * invoice charges, quantity 1, priced at the charge's amount, with the tenant's code and split receiver. A
-     * [InvoiceBasket.Fallback] says why it can't be built (the caller then sends the default item).
+     * [InvoiceBasket.Fallback] says why it can't be built (the caller then sends the default item). [translate] gives
+     * a name in the account's language, or the name itself; the image is the tenant's for the plan or product.
      */
     fun build(
         invoice: InvoiceView,
         settings: TenantSettings,
         accountId: java.util.UUID,
         money: Money,
+        translate: (String) -> String = { it },
     ): InvoiceBasket {
         val code = settings.basketItemCode ?: return InvoiceBasket.Fallback("the tenant sends no basket")
         if (invoice.accountId != accountId) return InvoiceBasket.Fallback("the invoice belongs to another account")
@@ -117,16 +119,32 @@ object InvoiceBaskets {
                 line.type in CHARGES && (line.amount + (adjusted[line.id] ?: BigDecimal.ZERO)).signum() > 0
             }
         if (lines.isEmpty()) return InvoiceBasket.Fallback("the invoice has no charge line")
-        val names = lines.mapNotNull { ItemNames.clean(nameOf(it)) }.distinct()
+        val names =
+            lines
+                .mapNotNull {
+                    nameOf(it)
+                }.mapNotNull { ItemNames.clean(translate(it)) ?: ItemNames.clean(it) }
+                .distinct()
         if (names.isEmpty()) return InvoiceBasket.Fallback("the invoice's charge lines have no name")
         return InvoiceBasket.Built(
             BasketItem
                 .builder(ItemNames.cut(names.joinToString("; ")), BigDecimal.ONE, money.minor, code)
                 .total(money.minor)
                 .splitReceiverId(settings.splitReceiverId)
+                .icon(iconOf(lines, settings))
                 .build(),
         )
     }
+
+    /** The image all the charge lines share, by plan name, else product name; null when they don't share one. */
+    private fun iconOf(
+        lines: List<InvoiceView.Line>,
+        settings: TenantSettings,
+    ): String? =
+        lines
+            .map { settings.itemIcons[it.planName] ?: settings.itemIcons[it.productName] }
+            .distinct()
+            .singleOrNull()
 
     private fun nameOf(line: InvoiceView.Line): String? =
         if (line.type == InvoiceItemType.EXTERNAL_CHARGE) {

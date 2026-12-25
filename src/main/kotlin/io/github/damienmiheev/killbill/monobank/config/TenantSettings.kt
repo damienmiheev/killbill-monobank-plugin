@@ -34,6 +34,8 @@ class TenantSettings private constructor(
     val basketFromInvoice: Boolean = false,
     /** What the tenant charges in (design A5, "Converted charges"): ISO 4217 codes, some of [CURRENCIES]. */
     val currencies: Set<String> = setOf(UAH),
+    /** The image (https link) of an invoice's item, by the catalogue's plan or product name (design A5). */
+    val itemIcons: Map<String, String> = emptyMap(),
 ) {
     override fun toString(): String =
         "TenantSettings(webhookUrl=$webhookUrl, redirectUrl=$redirectUrl, language=$language, " +
@@ -53,6 +55,7 @@ class TenantSettings private constructor(
         val ALIAS = Regex("[A-Za-z0-9_]{1,64}")
         private val LANGUAGES = setOf("uk", "en")
         private const val UAH = "UAH"
+        private const val ITEM_ICON = "itemIcon."
 
         /** Every currency monobank accepts. */
         private val CURRENCIES = setOf(UAH, "EUR", "USD")
@@ -88,6 +91,7 @@ class TenantSettings private constructor(
             if (language !in LANGUAGES) errors += "language must be one of $LANGUAGES"
             val validity = validity(get("checkoutValiditySeconds"), errors)
             val currencies = currencies(get("currencies"), errors)
+            val itemIcons = itemIcons(props, errors)
 
             if (errors.isNotEmpty() || token == null || webhookUrl == null) return ParseResult.Invalid(errors)
             val itemCode = get("basketItemCode") ?: get("splitReceiverId")?.let { DEFAULT_ITEM_CODE }
@@ -103,8 +107,35 @@ class TenantSettings private constructor(
                     splitReceiverId = get("splitReceiverId"),
                     basketFromInvoice = itemCode != null && get("basketFromInvoice").equals("true", ignoreCase = true),
                     currencies = currencies,
+                    itemIcons = itemIcons,
                 ),
             )
+        }
+
+        /** True for an absolute https link, the only kind sent as an item's image. */
+        fun isHttpsLink(value: String): Boolean {
+            val uri = runCatching { URI(value) }.getOrNull() ?: return false
+            return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrEmpty()
+        }
+
+        /** `itemIcon.<plan or product name>=<https link>`, one key per name; an empty value is no image. */
+        private fun itemIcons(
+            props: Properties,
+            errors: MutableList<String>,
+        ): Map<String, String> {
+            val prefix = PREFIX + ITEM_ICON
+            val icons =
+                props
+                    .stringPropertyNames()
+                    .filter { it.startsWith(prefix) }
+                    .sorted()
+                    .associate { it.removePrefix(prefix).trim() to props.getProperty(it).trim() }
+                    .filterValues { it.isNotEmpty() }
+            icons.forEach { (name, link) ->
+                if (name.isEmpty()) errors += "itemIcon needs a plan or product name: itemIcon.<name>"
+                if (!isHttpsLink(link)) errors += "itemIcon.$name must be an absolute https URL"
+            }
+            return icons
         }
 
         private fun currencies(

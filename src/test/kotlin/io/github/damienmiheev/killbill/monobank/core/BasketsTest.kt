@@ -190,4 +190,19 @@ class BasketsTest {
         assertThatThrownBy { Baskets.fromProperty("""[{"name":"A","qty":1,"sum":10.5,"code":"a"}]""", 10) }
             .hasMessageContaining("needs name")
     }
+
+    @Test
+    fun `a caller's item may carry an https image, which is neither stored nor repeated`() {
+        fun basket(icon: String) = """[{"name":"A","qty":1,"sum":1000,"code":"a","icon":"$icon"}]"""
+        val items = Baskets.fromProperty(basket("https://example.com/a.png"), 1000)
+        assertThat(items!!.single().icon).isEqualTo("https://example.com/a.png")
+        assertThatThrownBy { Baskets.fromProperty(basket("http://example.com/a.png"), 1000) }
+            .hasMessageContaining("https")
+
+        val row = Baskets.toJson(items, Baskets.Kind.CALLER)
+        assertThat(row).doesNotContain("icon")
+        assertThat(Baskets.forOperation(null, row, 1000)!!.single().icon).isNull()
+        // the same item matches with or without its image
+        assertThat(Baskets.forOperation(basket("https://example.com/b.png"), row, 1000)).hasSize(1)
+    }
 }
