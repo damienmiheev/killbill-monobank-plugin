@@ -143,7 +143,11 @@ class CatalogNames(
             if (match == null || value.endsWith("_")) {
                 throw BadTranslationException("Kill Bill doesn't take the locale '${logSafe(value)}'")
             }
-            return Locale(match.groupValues[1], match.groupValues[2])
+            return Locale
+                .Builder()
+                .setLanguage(match.groupValues[1])
+                .setRegion(match.groupValues[2])
+                .build()
         }
     }
 }
