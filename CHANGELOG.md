@@ -5,6 +5,14 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Webhooks answered 200 without a signature check (not an invoice status, or for no payment or card of this plugin) are counted: `webhooks_ignored`, `webhooksIgnored` in the detailed health check.
+
+### Fixed
+
+- Removing a card no longer deletes it at monobank while the same account is saving a card, which may be the same one: the removal waits until the save has settled, then checks again whether another payment method holds the card.
+
 ## [0.2.0] - 2026-12-26
 
 ### Added

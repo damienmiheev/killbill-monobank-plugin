@@ -448,6 +448,11 @@ class PaymentServiceIT : ServiceHarness() {
         assertThat(handler.handle(misdirected.toByteArray(), fake.signer.sign(misdirected), null))
             .isEqualTo(NotificationHandler.Result.IGNORED)
 
+        assertThat(handler.handle("not a status".toByteArray(), null, null))
+            .isEqualTo(NotificationHandler.Result.IGNORED)
+        // Answered 200 before any signature check (no tenant, so no key to check with): counted, so a flood shows
+        assertThat(metrics.snapshot()["webhooksIgnored"]).isEqualTo(3L)
+
         assertThat(transactions.findByRecord(page.recordId)!!.state).isEqualTo(TxState.PENDING)
     }
 
@@ -466,6 +471,23 @@ class PaymentServiceIT : ServiceHarness() {
             Thread.sleep(100)
         }
         assertThat(transactions.findByRecord(charge.recordId)!!.state).isEqualTo(TxState.SUCCESS)
+    }
+
+    @Test
+    fun `money given back outside the plugin is never given back again`() {
+        val (account, pm) = cardHolder()
+        val payment = UUID.randomUUID()
+        val charge = stored(payments.charge(op(TransactionType.PURCHASE, account, payment, pm, "12.00")))
+        fake.refundExternally(charge.invoiceId!!, 500)
+
+        // the plugin still counts the whole charge as refundable: monobank keeps the total to what was paid
+        val again = stored(payments.refund(op(TransactionType.REFUND, account, payment, pm, "12.00")))
+        assertThat(again.state).isEqualTo(TxState.CANCELED)
+        assertThat(fake.invoice(charge.invoiceId)!!.finalAmount).isEqualTo(700)
+
+        val rest = stored(payments.refund(op(TransactionType.REFUND, account, payment, pm, "7.00")))
+        awaitRow(rest) { it.state == TxState.SUCCESS }
+        assertThat(fake.invoice(charge.invoiceId)!!.finalAmount).isZero()
     }
 
     @Test

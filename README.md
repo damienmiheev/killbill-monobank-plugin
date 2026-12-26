@@ -164,7 +164,7 @@ Routes under `/plugins/killbill-monobank/`:
 `GET /plugins/killbill-monobank/healthcheck` (and Kill Bill's `/1.0/healthcheck`). With tenant API key headers it
 also reports whether that tenant's settings are valid. It is unhealthy when the database or schema is missing, the
 tenant's settings are invalid, or the reconcile job has not run for three intervals (at least 90 s) and a minute. The counters an operator alerts
-on (`stateConflict`, `unexpectedReversal`, `amountMismatch`, `unknownClosed`, `signatureFailed`, `pubkeyRefreshFailed`,
+on (`stateConflict`, `unexpectedReversal`, `amountMismatch`, `unknownClosed`, `signatureFailed`, `webhooksIgnored`, `pubkeyRefreshFailed`,
 `merchantTokenRefused`, `reconcileRunFailed`, `reconcileRowFailed`, `holdsNearExpiry`, `operationStale`, `basketFallback`,
 `calls`, `open`, `openOldestAgeSeconds`, `reconcileIntervalSeconds`) are shown only to authenticated Kill Bill callers. It never calls monobank and
 never returns secrets.

@@ -277,7 +277,7 @@ Credit used by the invoice (CBA_ADJ), an earlier part payment, or a part payment
 ### Payment methods
 
 - **Details and lists** return the masked PAN, brand, country and card status as properties. `externalPaymentMethodId` is an opaque plugin ID, **never the token**.
-- **Delete** marks the row DELETED. The plugin then removes the card at monobank (`DELETE /wallet/card`), unless another live payment method has the same `card_token_hmac`. A failed remote delete is retried by the reconcile job once it is older than any call still waiting for its answer (2 minutes, or the read timeout plus 60 s if longer), and by one node only, so the job never repeats a delete that is still running. A card monobank no longer has (404, or `TOKEN_NOT_FOUND`) counts as removed.
+- **Delete** marks the row DELETED. The plugin then removes the card at monobank (`DELETE /wallet/card`), unless another live payment method has the same `card_token_hmac`. While the account is saving a card (a PENDING method, whose page is at most 32 days old), the removal waits for the reconcile job: monobank answers the same token for a card saved again, and which card is being saved is known only once it is. A failed remote delete is retried by the reconcile job once it is older than any call still waiting for its answer (2 minutes, or the read timeout plus 60 s if longer), and by one node only, so the job never repeats a delete that is still running. A card monobank no longer has (404, or `TOKEN_NOT_FOUND`) counts as removed.
 - **Making the saved card the account's default** is left to the caller (one Kill Bill call when it sees the payment succeed). That keeps the plugin's Kill Bill permissions to one (A7).
 
 ## A6. Settling, getPaymentInfo, the reconcile job
@@ -322,7 +322,7 @@ It uses its own route, not Kill Bill's `/1.0/kb/paymentGateways/notification`, b
 1. If the operator set `notificationSharedSecret`, require a matching `X-Notification-Secret` header (constant-time compare). This is the cheap gate for a forwarding setup. Then read the **raw bytes** of the body (max 64 KB) and `X-Sign`.
 2. Parse `invoiceId`, `reference`, `status` and `modifiedDate` as strings. An unknown status stays raw text and is never dropped as unparseable.
 3. Find the row by `reference`, or the payment method by `source_invoice_id` for a card-only event.
-   - Unknown → 200, ignored. It may belong to another system on the same merchant.
+   - Unknown → 200, ignored, counted. It may belong to another system on the same merchant.
    - Known reference whose `invoice_id` doesn't match → 200, ignored, counted.
 4. Verify `X-Sign` (ECDSA over SHA-256 of the raw bytes) with **that row's tenant's merchant key**.
    - On failure, refetch the key once and verify again. Refetching is limited to once a minute per merchant, as monobank advises.
@@ -442,6 +442,7 @@ values where they were (its `reconcile_last_run_seconds` stops moving).
 |---|---|---|
 | `calls.<operation>.<outcome>` | grows | Each money call to monobank. `operation`: `purchase`, `authorize`, `capture`, `void`, `refund`. `outcome`: `ok` (SUCCESS or PENDING), `declined` (FAILED), `refused` (CANCELED, monobank refused), `unsent` (CANCELED, not sent), `unknown` (UNKNOWN: it may have reached monobank, e.g. a timeout), `review`, `error` (an unexpected failure in the plugin). The outcome is monobank's answer, also when storing it then failed. Codes are not part of the name; they are on the row. |
 | `events.webhook_signature_failed` | grows | A webhook whose `X-Sign` did not verify (refused with 401). |
+| `webhooks_ignored` | grows | A webhook answered 200 with no signature check: not an invoice status, or an invoice or reference this plugin does not know (then there is no tenant whose key could check it). Some are normal when other systems share the merchant; a flood is not. |
 | `events.pubkey_refresh_failed` | grows | monobank's webhook key could not be read (a webhook's check, or `GET /pubkey?refresh=true`): monobank unreachable or answering errors; logged at WARN. A key rotation alone normally counts nothing: a check that fails re-reads the key first. |
 | `events.merchant_token_refused` | grows | monobank answered 403 to the merchant token. |
 | `events.state_conflict`, `events.unexpected_reversal`, `events.amount_mismatch`, `events.unknown_closed`, `events.operation_stale` | grows | The A4/A6 anomalies. |

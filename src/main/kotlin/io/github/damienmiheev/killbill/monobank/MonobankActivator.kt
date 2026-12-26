@@ -76,7 +76,7 @@ class MonobankActivator : KillbillActivatorBase() {
         val clients = MonobankClients(settings)
         val metrics = boundMetrics(settings)
         val payments = paymentService(transactions, paymentMethods, clients, tenants, cipher, metrics)
-        val cards = CardService(paymentMethods, clients, tenants, cipher, metrics)
+        val cards = CardService(paymentMethods, clients, tenants, cipher, metrics, now)
         val settler = KillBillSettler(killbillAPI, settings, transactions, metrics) { clock.clock.utcNow }
         val healthcheck =
             MonobankHealthcheck(

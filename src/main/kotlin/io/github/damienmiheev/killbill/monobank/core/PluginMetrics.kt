@@ -124,6 +124,12 @@ class PluginMetrics(
     val amountMismatch = metric("events.amount_mismatch")
     val unknownClosed = metric("events.unknown_closed")
     val signatureFailed = metric("events.webhook_signature_failed")
+
+    /**
+     * Answered 200 with no signature check: not an invoice status, or for no payment or card of this plugin. Not under
+     * `events.`, which operators alert on: some are normal when other systems share the merchant.
+     */
+    val webhooksIgnored = metric("webhooks_ignored")
     val pubkeyRefreshFailed = metric("events.pubkey_refresh_failed")
     val operationStale = metric("events.operation_stale")
 
@@ -236,6 +242,7 @@ class PluginMetrics(
             "amountMismatch" to amountMismatch.get(),
             "unknownClosed" to unknownClosed.get(),
             "signatureFailed" to signatureFailed.get(),
+            "webhooksIgnored" to webhooksIgnored.get(),
             "pubkeyRefreshFailed" to pubkeyRefreshFailed.get(),
             "holdsNearExpiry" to holdsNearExpiry.get(),
             "operationStale" to operationStale.get(),

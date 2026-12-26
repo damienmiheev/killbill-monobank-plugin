@@ -84,6 +84,7 @@ class PluginMetricsTest {
         assertThat(registry.counters.keys).allMatch { it.startsWith(PluginMetrics.PREFIX) }
         assertThat(names).contains(
             "events.webhook_signature_failed",
+            "webhooks_ignored",
             "events.pubkey_refresh_failed",
             "events.state_conflict",
             "events.unexpected_reversal",
@@ -104,8 +105,8 @@ class PluginMetricsTest {
             "calls.refund.declined",
             "calls.void.error",
         )
-        // 5 operations × 7 outcomes, 11 events, 4 + 4 open values, 3 more values
-        assertThat(names).hasSize(35 + 11 + 8 + 3)
+        // 5 operations × 7 outcomes, 11 events, 4 + 4 open values, 4 more values
+        assertThat(names).hasSize(35 + 11 + 8 + 4)
         assertThat(registry.value("events.webhook_signature_failed")).isEqualTo(0)
         // bound at start: the job counts as alive from then
         assertThat(registry.value("reconcile_last_run_seconds")).isEqualTo(1_000L)
