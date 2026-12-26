@@ -65,8 +65,10 @@ class MonobankLiveIT {
                     "org.killbill.billing.plugin.monobank.destination=Kill Bill plugin live test",
                     // monobank refuses a saved-card refund without receipt items, so the tenant always sends a basket
                     "org.killbill.billing.plugin.monobank.basketItemCode=live-test",
-                    // a payment of a Kill Bill invoice gets the invoice's item (only test 22 pays invoices)
+                    // a payment of a Kill Bill invoice gets the invoice's item (tests 5 and 22)
                     "org.killbill.billing.plugin.monobank.basketFromInvoice=true",
+                    // whether monobank accepts an item's image: every invoice item here has one
+                    "org.killbill.billing.plugin.monobank.itemIcon.$ICON_PRODUCT=$ICON",
                     receiver?.let { "org.killbill.billing.plugin.monobank.splitReceiverId=$it" },
                 ).joinToString("\n"),
             )
@@ -136,6 +138,59 @@ class MonobankLiveIT {
         assertThat(stack.awaitPayment(tenant, paymentId) { it.status() == "PAYMENT_FAILURE" }.status())
             .isEqualTo("PAYMENT_FAILURE")
         assertThat(runCatching { mono.invoices.status(invoiceId).statusRaw }.getOrNull()).isNotEqualTo("created")
+    }
+
+    /** A committed Kill Bill invoice with one external charge, whose item has the image. */
+    private fun externalCharge(
+        account: String,
+        amount: String,
+    ): String {
+        val charge =
+            com.fasterxml.jackson.databind.ObjectMapper().writeValueAsString(
+                listOf(
+                    mapOf(
+                        "accountId" to account,
+                        "amount" to amount,
+                        "currency" to "UAH",
+                        "description" to "Live test audit, 1 домен",
+                        "productName" to ICON_PRODUCT,
+                    ),
+                ),
+            )
+        val created =
+            stack.post("/1.0/kb/invoices/charges/$account?autoCommit=true", charge, "application/json", tenant)
+        assertThat(created.status).describedAs(created.body).isIn(200, 201)
+        return created
+            .json()
+            .path(0)
+            .path("invoiceId")
+            .asText()
+    }
+
+    /** monobank accepts an invoice item with an image on a hosted page; the page is given up, nothing is paid. */
+    @Test
+    @Order(5)
+    fun `a hosted page of an invoice item with an image is created`() {
+        val account = stack.createAccount(tenant)
+        // not the default method, so Kill Bill's auto-pay doesn't pay the invoice first
+        val pm = stack.addPaymentMethod(tenant, account, isDefault = false)
+        val kbInvoice = externalCharge(account, "1.00")
+        val body = """{"accountId":"$account","purchasedAmount":"1.00","paymentMethodId":"$pm"}"""
+        val paid =
+            stack.post(
+                "/1.0/kb/invoices/$kbInvoice/payments?pluginProperty=hosted%3Dtrue",
+                body,
+                "application/json",
+                tenant,
+            )
+        assertThat(paid.status).describedAs(paid.body).isIn(201, 402)
+        val id = paymentId(stack.get("/1.0/kb/invoices/$kbInvoice/payments", tenant).json().path(0))
+        val info = stack.payment(tenant, id, withPluginInfo = true)
+        report("hosted page with an item image", "${info.status()} ${info.prop("formUrl")}")
+        assertThat(info.status()).describedAs(info.toString()).isEqualTo("PENDING")
+        assertThat(mono.invoices.status(info.prop("invoiceId")!!).statusRaw).isEqualTo("created")
+        val given = stack.post("/plugins/killbill-monobank/payments/$id/cancel", "", "application/json", tenant)
+        assertThat(given.status).describedAs(given.body).isEqualTo(200)
     }
 
     @Test
@@ -283,7 +338,7 @@ class MonobankLiveIT {
     }
 
     /**
-     * A card check (Seqra's SEQ-159): a hosted hold that saves the card, released (VOID) as soon as it is held, is
+     * A card check: a hosted hold that saves the card, released (VOID) as soon as it is held, is
      * `reversed` at monobank and leaves a saved card that pays. The same card saved again on a second method still
      * pays once the first method is deleted (whether monobank gave the same card token or not). Not yet seen live: a
      * page of an account that already has a saved card may offer that card instead of the card form.
@@ -445,7 +500,8 @@ class MonobankLiveIT {
 
     /**
      * A Kill Bill invoice (an external charge) charged by Kill Bill's auto-pay to the saved card carries the invoice's
-     * item, 1 × 10.00, and is refunded in parts the plugin builds itself: quantities 0.001, 0.25 and 0.749 of that
+     * item with its image, 1 × 10.00, and is refunded in parts the plugin builds itself:
+     * quantities 0.001, 0.25 and 0.749 of that
      * item (no caller basket).
      * `-Dit.test=MonobankLiveIT#invoice*`.
      */
@@ -467,29 +523,7 @@ class MonobankLiveIT {
         awaitPaid(saving, "the saving page")
         assertThat(awaitCardSettled(pm)).isEqualTo("ACTIVE")
 
-        val json =
-            com.fasterxml.jackson.databind
-                .ObjectMapper()
-        val charge =
-            json.writeValueAsString(
-                listOf(
-                    mapOf(
-                        "accountId" to account,
-                        "amount" to "10.00",
-                        "currency" to "UAH",
-                        "description" to "Live test audit, 1 домен",
-                    ),
-                ),
-            )
-        val created =
-            stack.post("/1.0/kb/invoices/charges/$account?autoCommit=true", charge, "application/json", tenant)
-        assertThat(created.status).describedAs(created.body).isIn(200, 201)
-        val kbInvoice =
-            created
-                .json()
-                .path(0)
-                .path("invoiceId")
-                .asText()
+        val kbInvoice = externalCharge(account, "10.00")
 
         // the saved card is the account's default method, so Kill Bill's auto-pay charges the new invoice itself, in
         // the background: wait until its payment is listed and its transaction is past UNKNOWN (the plugin answered).
@@ -641,6 +675,11 @@ class MonobankLiveIT {
 
     private companion object {
         const val TOKEN_ENV = "MONOBANK_ACQUIRING_TEST_TOKEN"
+
+        /** Any stable public image: a file of Wikimedia Commons. */
+        const val ICON =
+            "https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png"
+        const val ICON_PRODUCT = "live-test-item"
         val HOSTED = mapOf("hosted" to "true")
         val HOSTED_SAVING = mapOf("hosted" to "true", "saveCard" to "true")
         val WAIT: java.time.Duration = java.time.Duration.ofMinutes(3)

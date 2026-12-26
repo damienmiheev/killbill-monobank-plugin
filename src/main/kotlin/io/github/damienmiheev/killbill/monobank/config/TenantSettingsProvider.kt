@@ -5,6 +5,7 @@
 package io.github.damienmiheev.killbill.monobank.config
 
 import io.github.damienmiheev.killbill.monobank.PLUGIN_NAME
+import io.github.damienmiheev.killbill.monobank.core.logSafe
 import org.killbill.billing.notification.plugin.api.ExtBusEvent
 import org.killbill.billing.notification.plugin.api.ExtBusEventType
 import org.killbill.billing.osgi.libs.killbill.OSGIKillbillEventDispatcher
@@ -61,8 +62,20 @@ class TenantSettingsProvider(
             return TenantSettings.ParseResult.Invalid(listOf("no plugin configuration uploaded for this tenant"))
         }
         return TenantSettings.parse(raw, boundAlias(tenantId), env).also {
-            if (it is TenantSettings.ParseResult.Invalid) {
-                LOG.warn("Invalid monobank configuration for tenant {}: {}", tenantId, it.errors)
+            when (it) {
+                is TenantSettings.ParseResult.Invalid -> {
+                    LOG.warn("Invalid monobank configuration for tenant {}: {}", tenantId, it.errors)
+                }
+
+                is TenantSettings.ParseResult.Valid -> {
+                    if (it.warnings.isNotEmpty()) {
+                        LOG.warn(
+                            "monobank configuration for tenant {}: {}",
+                            tenantId,
+                            logSafe("${it.warnings}", MAX_LOG),
+                        )
+                    }
+                }
             }
         }
     }
@@ -80,6 +93,7 @@ class TenantSettingsProvider(
     }
 
     companion object {
+        private const val MAX_LOG = 500
         const val CONFIG_KEY = "PLUGIN_CONFIG_$PLUGIN_NAME"
         private val LOG = LoggerFactory.getLogger(TenantSettingsProvider::class.java)
 

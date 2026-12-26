@@ -95,6 +95,7 @@ class PaymentService(
     private val now: () -> Instant,
     private val nanoTime: () -> Long = System::nanoTime,
     private val invoices: InvoiceReader,
+    private val catalogNames: CatalogNames,
 ) {
     // ---- charges --------------------------------------------------------------------------------------------
 
@@ -280,7 +281,13 @@ class PaymentService(
         val invoiceId = op.properties.uuid(Properties.KB_INVOICE_ID) ?: return null
         val built =
             try {
-                InvoiceBaskets.build(invoices.read(op.tenantId, op.accountId, invoiceId), settings, op.accountId, money)
+                InvoiceBaskets.build(
+                    invoices.read(op.tenantId, op.accountId, invoiceId),
+                    settings,
+                    op.accountId,
+                    money,
+                    catalogNames.translator(op.tenantId, op.accountId),
+                )
             } catch (
                 @Suppress("TooGenericExceptionCaught") e: Exception,
             ) {

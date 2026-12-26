@@ -20,7 +20,7 @@ class InvoiceBasketTest {
                 listOf(
                     "org.killbill.billing.plugin.monobank.merchantToken=t",
                     "org.killbill.billing.plugin.monobank.webhookUrl=https://example.com/h",
-                    "org.killbill.billing.plugin.monobank.basketItemCode=seqra-item",
+                    "org.killbill.billing.plugin.monobank.basketItemCode=acme-item",
                     "org.killbill.billing.plugin.monobank.splitReceiverId=rcv",
                     "org.killbill.billing.plugin.monobank.basketFromInvoice=true",
                 ).joinToString("\n"),
@@ -62,14 +62,14 @@ class InvoiceBasketTest {
     fun `a renewal is one item named by the plan's pretty name, 1 x the amount, with the tenant's code`() {
         val item =
             built(
-                invoice(line(InvoiceItemType.RECURRING, "2290.00", "monitoring-month", "Seqra Monitoring, 1 місяць")),
+                invoice(line(InvoiceItemType.RECURRING, "2290.00", "monitoring-month", "Acme Monitoring, 1 місяць")),
                 229000,
             )
-        assertThat(item.name).isEqualTo("Seqra Monitoring, 1 місяць")
+        assertThat(item.name).isEqualTo("Acme Monitoring, 1 місяць")
         assertThat(item.qty).isEqualByComparingTo("1")
         assertThat(item.sum).isEqualTo(229000)
         assertThat(item.total).isEqualTo(229000)
-        assertThat(item.code).isEqualTo("seqra-item")
+        assertThat(item.code).isEqualTo("acme-item")
         assertThat(item.splitReceiverId).isEqualTo("rcv")
         assertThat(item.tax).isNull()
         assertThat(item.uktzed).isNull()
@@ -85,11 +85,11 @@ class InvoiceBasketTest {
     fun `credit used and kopecks lower the sum, not the name`() {
         val inv =
             invoice(
-                line(InvoiceItemType.RECURRING, "2290.00", "m", "Seqra Monitoring, 1 місяць"),
+                line(InvoiceItemType.RECURRING, "2290.00", "m", "Acme Monitoring, 1 місяць"),
                 line(InvoiceItemType.CBA_ADJ, "-206.55"),
             )
         val item = built(inv, 208345)
-        assertThat(item.name).isEqualTo("Seqra Monitoring, 1 місяць")
+        assertThat(item.name).isEqualTo("Acme Monitoring, 1 місяць")
         assertThat(item.qty).isEqualByComparingTo("1")
         assertThat(item.sum).isEqualTo(208345)
     }
@@ -98,10 +98,10 @@ class InvoiceBasketTest {
     fun `an external charge is named by its cleaned description, else its product`() {
         assertThat(
             built(
-                invoice(line(InvoiceItemType.EXTERNAL_CHARGE, "990", description = " Seqra Audit,\n 1\tдомен ")),
+                invoice(line(InvoiceItemType.EXTERNAL_CHARGE, "990", description = " Acme Audit,\n 1\tдомен ")),
                 99000,
             ).name,
-        ).isEqualTo("Seqra Audit, 1 домен")
+        ).isEqualTo("Acme Audit, 1 домен")
         assertThat(
             built(
                 invoice(line(InvoiceItemType.EXTERNAL_CHARGE, "990", product = "audit", prettyProduct = "Audit")),
@@ -150,9 +150,9 @@ class InvoiceBasketTest {
 
     @Test
     fun `bidi overrides and zero-width characters are taken out of a name`() {
-        val spoof = "Seqra\u202E Audit\u200B,\u00AD 1 домен"
+        val spoof = "Acme\u202E Audit\u200B,\u00AD 1 домен"
         assertThat(built(invoice(line(InvoiceItemType.EXTERNAL_CHARGE, "1", description = spoof)), 100).name)
-            .isEqualTo("Seqra Audit , 1 домен")
+            .isEqualTo("Acme Audit , 1 домен")
     }
 
     @Test
@@ -165,5 +165,50 @@ class InvoiceBasketTest {
             .contains("no charge line")
         assertThat(fallback(invoice(line(InvoiceItemType.EXTERNAL_CHARGE, "10", description = " \n ")), 1000))
             .contains("no name")
+    }
+
+    @Test
+    fun `names are translated before they are cleaned and joined, and an empty translation is no translation`() {
+        val inv =
+            invoice(
+                line(InvoiceItemType.RECURRING, "10", "a", "А, 1 місяць"),
+                line(InvoiceItemType.FIXED, "10", "b", "Б"),
+                line(InvoiceItemType.EXTERNAL_CHARGE, "10", description = "В"),
+            )
+        val texts = mapOf("А, 1 місяць" to " A,  1 month", "Б" to " ")
+        val basket = InvoiceBaskets.build(inv, settings, account, uah(3000)) { texts[it] ?: it }
+        assertThat((basket as InvoiceBasket.Built).item.name).isEqualTo("A, 1 month; Б; В")
+    }
+
+    @Test
+    fun `the image is the plan's, else the product's, and only when every charge line has the same`() {
+        val prefix = TenantSettings.PREFIX
+        val withIcons =
+            (
+                TenantSettings.parse(
+                    listOf(
+                        "${prefix}merchantToken=t",
+                        "${prefix}webhookUrl=https://example.com/h",
+                        "${prefix}basketItemCode=c",
+                        "${prefix}itemIcon.monitoring=https://example.com/product.png",
+                        "${prefix}itemIcon.year=https://example.com/plan.png",
+                    ).joinToString("\n"),
+                    null,
+                ) { null } as TenantSettings.ParseResult.Valid
+            ).settings
+
+        fun icon(vararg lines: InvoiceView.Line) =
+            (InvoiceBaskets.build(invoice(*lines), withIcons, account, uah(1000)) as InvoiceBasket.Built).item.icon
+
+        val month = line(InvoiceItemType.RECURRING, "10", "month", product = "monitoring")
+        val year = line(InvoiceItemType.RECURRING, "10", "year", product = "monitoring")
+        val other = line(InvoiceItemType.EXTERNAL_CHARGE, "10", description = "Setup")
+        assertThat(icon(month)).isEqualTo("https://example.com/product.png")
+        assertThat(icon(year)).isEqualTo("https://example.com/plan.png")
+        assertThat(icon(month, month.copy(id = UUID.randomUUID()))).isEqualTo("https://example.com/product.png")
+        assertThat(icon(month, year)).isNull()
+        assertThat(icon(month, other)).isNull()
+        assertThat(icon(other)).isNull()
+        assertThat(built(invoice(month), 1000).icon).isNull()
     }
 }

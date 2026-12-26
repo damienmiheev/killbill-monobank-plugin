@@ -8,9 +8,12 @@ and the project uses [Semantic Versioning](https://semver.org/).
 ### Added
 
 - Payments in EUR and USD: tenant setting `currencies` (default `UAH`, so nothing changes until a tenant sets it). monobank takes hryvnia for them at its rate at that moment; Kill Bill's payment, and every refund, stay in the payment's own currency, and a refund gives back the same share of the hryvnia the customer paid (parts add up to it exactly). They carry no receipt items, so merchants with fiscal receipts or split payments can't use them. Holds stay UAH only. The hryvnia amounts are kept and shown (`convertedAmount`). A refund whose hryvnia amount monobank can't tell is canceled with nothing sent (`REFUND_AMOUNT_UNKNOWN`). Design A5, "Converted charges".
+- The invoice's item (`basketFromInvoice`) and the page text taken from it are in the account's language when the tenant has Kill Bill catalogue translations (`CATALOG_TRANSLATION_<locale>`), with the same fallback as Kill Bill's invoices: a name missing from the account's language is taken from the default locale's text first. Nothing changes for a tenant without them. Captures and refunds keep the name of their charge.
+- Tenant setting `itemIcon.<plan or product name>`: an https link to an image for the invoice's item. A caller's `basketOrder` items may have an `icon` too.
 
 ### Changed
 
+- **Upload a `uk` translation first** if a tenant with `basketFromInvoice=true` has only `CATALOG_TRANSLATION_en` (or `_en_US`) uploaded and a Ukrainian catalogue: like its Kill Bill invoices, the page text and receipt items of its `uk` accounts would otherwise turn English, because a name missing from the account's language is taken from Kill Bill's default locale (`en_US`).
 - **Schema:** apply `migration/V202612250000__converted_amount.sql` (one new nullable column) before starting this version; it refuses to start without it. Set `currencies` only once every Kill Bill node runs 0.2.0: an older node holds a paid EUR or USD charge for review and refunds its cents as kopiykas. Going back to 0.1.x is safe only while no EUR or USD payment was taken: 0.1.x would refund the payment's cents as kopiykas.
 - A refund of a EUR or USD payment (possible before only for payments older than the UAH-only rule) sends hryvnia, not the payment's own minor units.
 

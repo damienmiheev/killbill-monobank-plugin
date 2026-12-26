@@ -9,8 +9,10 @@ import io.github.damienmiheev.killbill.monobank.config.ConfigUnavailableExceptio
 import io.github.damienmiheev.killbill.monobank.config.SystemSettings
 import io.github.damienmiheev.killbill.monobank.config.TenantSettingsProvider
 import io.github.damienmiheev.killbill.monobank.core.CardService
+import io.github.damienmiheev.killbill.monobank.core.CatalogNames
 import io.github.damienmiheev.killbill.monobank.core.KillBillInvoiceReader
 import io.github.damienmiheev.killbill.monobank.core.KillBillSettler
+import io.github.damienmiheev.killbill.monobank.core.KillBillTranslationSource
 import io.github.damienmiheev.killbill.monobank.core.NotificationHandler
 import io.github.damienmiheev.killbill.monobank.core.PaymentService
 import io.github.damienmiheev.killbill.monobank.core.PluginMetrics
@@ -73,9 +75,7 @@ class MonobankActivator : KillbillActivatorBase() {
         val cipher = CardTokenCipher(settings.cardKeys, settings.currentCardKeyId, settings.tokenHmacKey)
         val clients = MonobankClients(settings)
         val metrics = boundMetrics(settings)
-        val invoices = KillBillInvoiceReader(killbillAPI) { clock.clock.utcNow }
-        val payments =
-            PaymentService(transactions, paymentMethods, clients, tenants, cipher, metrics, now, invoices = invoices)
+        val payments = paymentService(transactions, paymentMethods, clients, tenants, cipher, metrics)
         val cards = CardService(paymentMethods, clients, tenants, cipher, metrics)
         val settler = KillBillSettler(killbillAPI, settings, transactions, metrics) { clock.clock.utcNow }
         val healthcheck =
@@ -158,6 +158,35 @@ class MonobankActivator : KillbillActivatorBase() {
         }
         return metrics
     }
+
+    @Suppress("LongParameterList")
+    private fun paymentService(
+        transactions: TransactionDao,
+        paymentMethods: PaymentMethodDao,
+        clients: MonobankClients,
+        tenants: TenantSettingsProvider,
+        cipher: CardTokenCipher,
+        metrics: PluginMetrics,
+    ): PaymentService =
+        PaymentService(
+            transactions,
+            paymentMethods,
+            clients,
+            tenants,
+            cipher,
+            metrics,
+            ::killBillNow,
+            invoices = KillBillInvoiceReader(killbillAPI) { clock.clock.utcNow },
+            catalogNames = catalogNames(),
+        )
+
+    /** Catalogue names in the account's language, with the default locale Kill Bill's own invoices use. */
+    private fun catalogNames(): CatalogNames =
+        CatalogNames(
+            KillBillTranslationSource(killbillAPI) { clock.clock.utcNow },
+            configProperties.getString(CatalogNames.DEFAULT_LOCALE_PROPERTY)?.trim()?.ifEmpty { null }
+                ?: CatalogNames.DEFAULT_LOCALE,
+        )
 
     private fun killBillNow(): Instant =
         clock.clock.utcNow

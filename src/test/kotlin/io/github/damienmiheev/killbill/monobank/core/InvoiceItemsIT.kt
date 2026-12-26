@@ -11,7 +11,9 @@ import io.github.damienmiheev.killbill.monobank.db.TxState
 import io.github.damienmiheev.monobank.testkit.MonobankPaths
 import io.github.damienmiheev.monobank.testkit.SplitReceiver
 import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Test
+import org.killbill.billing.catalog.api.Currency
 import org.killbill.billing.invoice.api.InvoiceItemType
 import org.killbill.billing.payment.api.TransactionType
 import java.math.BigDecimal
@@ -19,7 +21,10 @@ import java.util.UUID
 
 /** Receipt items from the Kill Bill invoice (design A5): what reaches monobank, and the refunds of such a charge. */
 class InvoiceItemsIT : ServiceHarness() {
-    override val extraTenantConfig = "org.killbill.billing.plugin.monobank.basketFromInvoice=true"
+    override val extraTenantConfig =
+        "org.killbill.billing.plugin.monobank.basketFromInvoice=true\n" +
+            "org.killbill.billing.plugin.monobank.currencies=UAH,EUR\n" +
+            "org.killbill.billing.plugin.monobank.itemIcon.monitoring=https://example.com/monitoring.png"
 
     private val json = ObjectMapper()
 
@@ -29,14 +34,15 @@ class InvoiceItemsIT : ServiceHarness() {
     private fun renewal(
         account: UUID,
         amount: String,
-        name: String? = "Seqra Monitoring, 1 місяць",
+        name: String? = "Acme Monitoring, 1 місяць",
+        currency: String = "UAH",
     ): UUID {
         val id = UUID.randomUUID()
         invoices[id] =
             InvoiceView(
                 id,
                 account,
-                "UAH",
+                currency,
                 listOf(
                     InvoiceView.Line(
                         UUID.randomUUID(),
@@ -74,11 +80,11 @@ class InvoiceItemsIT : ServiceHarness() {
         assertThat(row.state).isEqualTo(TxState.SUCCESS)
         val body = lastBody(MonobankPaths.WALLET_PAYMENT)
         val item = basketOf(body).single()
-        assertThat(item.path("name").asText()).isEqualTo("Seqra Monitoring, 1 місяць")
+        assertThat(item.path("name").asText()).isEqualTo("Acme Monitoring, 1 місяць")
         assertThat(item.path("qty").decimalValue()).isEqualByComparingTo("1")
         assertThat(item.path("sum").asLong()).isEqualTo(229000)
         assertThat(item.path("splitReceiverId").asText()).isEqualTo(SplitReceiver.DEFAULT.id)
-        assertThat(body.path("merchantPaymInfo").path("destination").asText()).isEqualTo("Seqra Monitoring, 1 місяць")
+        assertThat(body.path("merchantPaymInfo").path("destination").asText()).isEqualTo("Acme Monitoring, 1 місяць")
         assertThat(transactionProperties(row).associate { it.key to it.value }["amountStep"]).isEqualTo("229")
 
         // a part refund: the same item, quantity = amount ÷ price; an amount off the step never reaches monobank
@@ -92,7 +98,7 @@ class InvoiceItemsIT : ServiceHarness() {
         assertThat(awaitRow(part) { it.state.isFinal }.state).isEqualTo(TxState.SUCCESS)
         val refunded = json.readTree(fake.requests().last { it.path == MonobankPaths.INVOICE_CANCEL }.body)
         val back = refunded.path("items").single()
-        assertThat(back.path("name").asText()).isEqualTo("Seqra Monitoring, 1 місяць")
+        assertThat(back.path("name").asText()).isEqualTo("Acme Monitoring, 1 місяць")
         assertThat(back.path("qty").decimalValue()).isEqualByComparingTo("0.1")
         assertThat(back.path("sum").asLong()).isEqualTo(229000)
 
@@ -123,13 +129,13 @@ class InvoiceItemsIT : ServiceHarness() {
                 "2083.45",
                 "hosted" to "true",
                 "IPCD_INVOICE_ID" to "$invoice",
-                "destination" to "Оплата Seqra",
+                "destination" to "Оплата Acme",
             ),
         )
         val body = lastBody(MonobankPaths.INVOICE_CREATE)
-        assertThat(basketOf(body).single().path("name").asText()).isEqualTo("Seqra Monitoring, 1 місяць")
+        assertThat(basketOf(body).single().path("name").asText()).isEqualTo("Acme Monitoring, 1 місяць")
         assertThat(basketOf(body).single().path("sum").asLong()).isEqualTo(208345)
-        assertThat(body.path("merchantPaymInfo").path("destination").asText()).isEqualTo("Оплата Seqra")
+        assertThat(body.path("merchantPaymInfo").path("destination").asText()).isEqualTo("Оплата Acme")
 
         // another invoice: the first one's page is still open, and the plugin allows one open charge per invoice
         val second = renewal(account, "2083.45")
@@ -240,5 +246,102 @@ class InvoiceItemsIT : ServiceHarness() {
                 .path("sum")
                 .asLong(),
         ).isEqualTo(100000)
+    }
+
+    private fun translate(
+        locale: String,
+        name: String,
+    ) {
+        tenantValues["CATALOG_TRANSLATION_$locale"] = "Моніторинг,\\ 1\\ місяць=$name"
+    }
+
+    @AfterEach
+    fun forgetTranslations() {
+        tenantValues.clear()
+        locales.clear()
+        translationReadHook = {}
+    }
+
+    @Test
+    fun `the item and page text are in the account's language with the image, and refunds keep the charge's name`() {
+        translate("en", "Monitoring, 1 month")
+        val (account, pm) = cardHolder()
+        locales[account] = "en_GB"
+        val invoice = renewal(account, "2290.00", "Моніторинг, 1 місяць")
+        val payment = UUID.randomUUID()
+        val row =
+            stored(
+                payments.charge(
+                    op(TransactionType.PURCHASE, account, payment, pm, "2290.00", "IPCD_INVOICE_ID" to "$invoice"),
+                ),
+            )
+        assertThat(row.state).isEqualTo(TxState.SUCCESS)
+        assertThat(row.basket).contains("Monitoring, 1 month").doesNotContain("icon")
+        val body = lastBody(MonobankPaths.WALLET_PAYMENT)
+        assertThat(basketOf(body).single().path("name").asText()).isEqualTo("Monitoring, 1 month")
+        assertThat(basketOf(body).single().path("icon").asText()).isEqualTo("https://example.com/monitoring.png")
+        assertThat(body.path("merchantPaymInfo").path("destination").asText()).isEqualTo("Monitoring, 1 month")
+
+        translate("en", "Watching, 1 month")
+        locales[account] = "uk"
+        for (amount in listOf("229.00", "2061.00")) {
+            val refund = stored(payments.refund(op(TransactionType.REFUND, account, payment, pm, amount)))
+            assertThat(awaitRow(refund) { it.state.isFinal }.state).isEqualTo(TxState.SUCCESS)
+            val back = lastBody(MonobankPaths.INVOICE_CANCEL).path("items").single()
+            assertThat(back.path("name").asText()).isEqualTo("Monitoring, 1 month")
+            assertThat(back.has("icon")).isFalse()
+        }
+    }
+
+    @Test
+    fun `a failed translation read keeps the catalogue's name and never the payment`() {
+        translate("en", "Monitoring, 1 month")
+        val (account, pm) = cardHolder()
+        locales[account] = "en"
+        translationReadHook = { error("the database is down") }
+        val before = metrics.basketFallback.get()
+        val invoice = renewal(account, "2290.00", "Моніторинг, 1 місяць")
+        val row =
+            stored(
+                payments.charge(
+                    op(
+                        TransactionType.PURCHASE,
+                        account,
+                        UUID.randomUUID(),
+                        pm,
+                        "2290.00",
+                        "IPCD_INVOICE_ID" to "$invoice",
+                    ),
+                ),
+            )
+        assertThat(row.state).isEqualTo(TxState.SUCCESS)
+        val item = basketOf(lastBody(MonobankPaths.WALLET_PAYMENT)).single()
+        assertThat(item.path("name").asText()).isEqualTo("Моніторинг, 1 місяць")
+        assertThat(item.path("sum").asLong()).isEqualTo(229000)
+        assertThat(metrics.basketFallback.get()).isEqualTo(before)
+    }
+
+    @Test
+    fun `a payment in euro has the translated page text and no item`() {
+        translate("en", "Monitoring, 1 month")
+        val account = UUID.randomUUID()
+        val pm = UUID.randomUUID()
+        paymentMethods.add(tenantId, account, pm)
+        locales[account] = "en"
+        val invoice = renewal(account, "49.00", "Моніторинг, 1 місяць", "EUR")
+        payments.charge(
+            op(
+                TransactionType.PURCHASE,
+                account,
+                UUID.randomUUID(),
+                pm,
+                "49.00",
+                "hosted" to "true",
+                "IPCD_INVOICE_ID" to "$invoice",
+            ).copy(currency = Currency.EUR),
+        )
+        val info = lastBody(MonobankPaths.INVOICE_CREATE).path("merchantPaymInfo")
+        assertThat(info.path("destination").asText()).isEqualTo("Monitoring, 1 month")
+        assertThat(info.path("basketOrder").isEmpty).isTrue()
     }
 }
