@@ -329,6 +329,97 @@ class OperationsIT : ServiceHarness() {
     }
 
     @Test
+    fun `a failed removal waits while the account saves a card, which may be the same one`() {
+        val (account, pm) = cardHolder()
+        failRemoval(pm, Fault.timeoutWithoutProcessing())
+        clock = clock.plus(Duration.ofMinutes(3))
+
+        // the same card, saved again on a page just paid: monobank answers its old token, and we don't know yet
+        val again = UUID.randomUUID()
+        paymentMethods.add(tenantId, account, again)
+        fake.setWebhookDelivery(WebhookDelivery.MANUAL)
+        val page = savingPage(account, again)
+        fake.payInvoice(page.invoiceId!!)
+        reconcile.runOnce()
+        assertThat(removals(account)).isEqualTo(1) // the failed one
+
+        clock = clock.plus(Duration.ofMinutes(3))
+        reconcile.runOnce()
+        assertThat(paymentMethods.find(again)!!.cardStatus).isEqualTo(CardStatus.ACTIVE)
+        assertThat(paymentMethods.find(pm)!!.tokenCiphertext).isNull()
+        assertThat(removals(account)).isEqualTo(1)
+    }
+
+    @Test
+    fun `a card saved again while its removal is being checked stays at monobank`() {
+        val (account, pm) = cardHolder()
+        failRemoval(pm, Fault.timeoutWithoutProcessing())
+        val deleted = paymentMethods.find(pm)!!
+        val again = UUID.randomUUID()
+        paymentMethods.add(tenantId, account, again)
+        savingPage(account, again)
+        clock = clock.plus(Duration.ofMinutes(3))
+
+        // the save's webhook arrives between the removal's two looks: just before it asks for a save under way
+        val service =
+            newCards {
+                paymentMethods.activate(
+                    again,
+                    deleted.tokenCiphertext!!,
+                    deleted.tokenKeyId!!,
+                    deleted.tokenHmac!!,
+                    null,
+                    null,
+                    null,
+                )
+                clock
+            }
+        service.retryRemovals(clock.minus(Duration.ofMinutes(2)), 100)
+
+        assertThat(removals(account)).isEqualTo(1) // the failed one
+        assertThat(paymentMethods.find(pm)!!.tokenCiphertext).isNull()
+        assertThat(paymentMethods.find(again)!!.cardStatus).isEqualTo(CardStatus.ACTIVE)
+    }
+
+    @Test
+    fun `a card deleted while the account saves a card is removed once the page ended unpaid`() {
+        val (account, pm) = cardHolder()
+        val again = UUID.randomUUID()
+        paymentMethods.add(tenantId, account, again)
+        savingPage(account, again)
+
+        cards.delete(pm)
+        assertThat(removals(account)).isZero()
+        assertThat(paymentMethods.find(pm)!!.tokenCiphertext).isNotNull()
+
+        clock = clock.plus(Duration.ofHours(2))
+        reconcile.runOnce()
+        clock = clock.plus(Duration.ofMinutes(3))
+        reconcile.runOnce()
+        assertThat(removals(account)).isEqualTo(1)
+        assertThat(paymentMethods.find(pm)!!.tokenCiphertext).isNull()
+    }
+
+    /** An unpaid page that saves its card as [pm]. */
+    private fun savingPage(
+        account: UUID,
+        pm: UUID,
+    ): TxRow =
+        stored(
+            payments.charge(
+                op(
+                    TransactionType.PURCHASE,
+                    account,
+                    UUID.randomUUID(),
+                    pm,
+                    "1.00",
+                    "hosted" to "true",
+                    "saveCard" to "true",
+                ),
+            ),
+        )
+
+    @Test
     fun `a card removed at monobank whose answer was lost is not asked for forever`() {
         val (account, pm) = cardHolder()
         failRemoval(pm, Fault.timeout())

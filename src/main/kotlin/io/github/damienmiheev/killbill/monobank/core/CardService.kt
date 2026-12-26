@@ -17,6 +17,7 @@ import io.github.damienmiheev.monobank.core.MonobankApiException
 import io.github.damienmiheev.monobank.core.MonobankException
 import io.github.damienmiheev.monobank.core.MonobankNotFoundException
 import org.slf4j.LoggerFactory
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 
@@ -27,6 +28,7 @@ class CardService(
     private val tenants: TenantSettingsProvider,
     private val cipher: CardTokenCipher,
     private val metrics: PluginMetrics,
+    private val now: () -> Instant,
 ) {
     /** A new payment method starts without a card: the card only ever comes from monobank's answer. */
     fun add(
@@ -44,7 +46,8 @@ class CardService(
         }
 
     /**
-     * Marks the method deleted and removes the card at monobank, unless another live method holds the same card. A
+     * Marks the method deleted and removes the card at monobank, unless another live method holds the same card. While
+     * the account saves a card, which may be the same one, the removal waits for [retryRemovals]. A
      * method already deleted is left to [retryRemovals]: its removal is done, still running or retried by the job.
      */
     fun delete(paymentMethodId: UUID) {
@@ -71,6 +74,14 @@ class CardService(
 
     private fun removeAtMonobank(row: PmRow) {
         if (row.cardStatus != CardStatus.DELETED || row.tokenCiphertext == null || row.tokenKeyId == null) return
+        // Asked before the other methods' cards: a save that settles in between is then seen as one of them
+        if (paymentMethods.cardBeingSaved(row, now().minus(SAVE_WAIT))) {
+            LOG.debug(
+                "Card of payment method {} stays at monobank while its account saves a card; will retry",
+                row.paymentMethodId,
+            )
+            return
+        }
         if (paymentMethods.sameCardElsewhere(row)) {
             paymentMethods.forgetToken(row.paymentMethodId)
             return
@@ -114,5 +125,8 @@ class CardService(
 
     private companion object {
         val LOG = LoggerFactory.getLogger(CardService::class.java)
+
+        /** Longer than any payment page lives (30 days): a save never settled must not keep a removed card for good. */
+        val SAVE_WAIT: Duration = Duration.ofDays(32)
     }
 }

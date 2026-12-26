@@ -72,6 +72,9 @@ abstract class ServiceHarness {
     protected lateinit var handler: NotificationHandler
     protected lateinit var reconcile: ReconcileJob
     protected lateinit var metrics: PluginMetrics
+
+    /** Another [cards], on another clock. */
+    protected lateinit var newCards: (() -> Instant) -> CardService
     protected lateinit var dataSource: PGSimpleDataSource
     protected lateinit var newReconcileJob: () -> ReconcileJob
     protected lateinit var newHandler: () -> NotificationHandler
@@ -148,7 +151,8 @@ abstract class ServiceHarness {
                 invoices = { tenant, account, id -> invoiceReader(tenant, account, id) },
                 catalogNames = CatalogNames(translations, CatalogNames.DEFAULT_LOCALE),
             )
-        cards = CardService(paymentMethods, clients, tenants, cipher, metrics)
+        newCards = { CardService(paymentMethods, clients, tenants, cipher, metrics, it) }
+        cards = newCards(now)
         val settler =
             object : TransactionSettler {
                 override fun settle(row: TxRow) {

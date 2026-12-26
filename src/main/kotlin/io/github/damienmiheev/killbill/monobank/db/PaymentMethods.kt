@@ -157,6 +157,24 @@ class PaymentMethodDao(
                 ) { true }
                 .isNotEmpty()
 
+    /**
+     * Whether [row]'s account began saving a card since [since] and monobank hasn't said which card it is. It may be
+     * [row]'s own: monobank answers the same token for a card saved again.
+     */
+    fun cardBeingSaved(
+        row: PmRow,
+        since: Instant,
+    ): Boolean =
+        db
+            .query(
+                "select 1 from monobank_payment_methods where kb_account_id = ? and kb_payment_method_id <> ? " +
+                    "and card_status = 'PENDING' and updated_at > ? limit 1",
+                row.accountId,
+                row.paymentMethodId,
+                since,
+            ) { true }
+            .isNotEmpty()
+
     /** Pending cards whose saving invoice should be polled (their own webhook may have been lost). */
     fun pendingCards(
         olderThan: Instant,

@@ -64,6 +64,7 @@ class NotificationHandler(
                 WebhookParser.parse(body)
             } catch (e: MonobankException) {
                 metrics.monobankFailed(e)
+                metrics.webhooksIgnored.incrementAndGet()
                 LOG.info("Ignored a webhook that is not an invoice status ({})", e.javaClass.simpleName)
                 return Result.IGNORED
             }
@@ -86,7 +87,10 @@ class NotificationHandler(
     ): Result {
         val tenantId =
             tenantOf(status)
-                ?: return Result.IGNORED.also { LOG.debug("Webhook for unknown invoice {}", logSafe(status.invoiceId)) }
+                ?: return Result.IGNORED.also {
+                    metrics.webhooksIgnored.incrementAndGet()
+                    LOG.debug("Webhook for unknown invoice {}", logSafe(status.invoiceId))
+                }
         val tenantSettings =
             (tenants.get(tenantId) as? TenantSettings.ParseResult.Valid)?.settings ?: return Result.RETRY_LATER
         when (clients.forToken(tenantSettings.merchantToken).webhooks.check(xSign, body)) {
