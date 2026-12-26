@@ -223,7 +223,7 @@ monobank documents **no idempotency key**. Two calls with the same `reference` o
 
 ### Converted charges (EUR and USD)
 
-monobank creates an invoice in EUR or USD, and the customer pays hryvnia at monobank's rate at that moment (Ukrainian law). What it then reports (seen live, on a merchant without receipts or split payments and on the test merchant):
+monobank creates an invoice in EUR or USD, and the customer pays hryvnia at monobank's rate at that moment (Ukrainian law). What it then reports (monobank's API seen live by hand, not through the plugin, on a merchant without receipts or split payments and earlier on the test merchant, which refuses other currencies now):
 - `invoice/status`, the webhook and the statement give the **hryvnia** amount with `ccy` 980 (1.00 EUR → 47.87 UAH). Before payment they give the invoice's own amount and currency.
 - The answer to a saved-card charge gives the amount and currency of the request.
 - Refunds are in hryvnia. After one, monobank's test merchant answers `invoice/status` with 500 `INTERNAL_ERROR` for that invoice, for good (2026-11-12); a merchant without receipts or split payments answered it correctly after refunds made in monobank's cabinet (2026-12-24). The statement lists the refunds in both cases, without our `extRef`.
@@ -240,7 +240,7 @@ A **converted charge** is a PURCHASE in a currency other than UAH. Everything el
 
 **Settling the refund** is as for hryvnia, from the `cancelList` entry with our `extRef`. When `invoice/status` fails with 500 `INTERNAL_ERROR`, the reconcile job (never Kill Bill's own reads) finds the refund in the statement. It takes the charge's entry, strikes out one entry for each of the payment's refunds that already succeeded, and looks at those made since this refund was asked for (less a minute for the clocks). One, of exactly its kopiykas: SUCCESS. None: it is looked at again. Anything else means money went back that the plugin didn't send, from monobank's cabinet, and the statement can't say which entry is ours: REVIEW. A charge that is still open when its status fails for good (its webhooks lost, then a refund in the cabinet) is settled from the statement too. A card whose page can only be read from the statement gets no token from it, and is given up (FAILED) a day after the charge. A refund with an unknown outcome is never closed as FAILED after 24 hours, as a UAH one is: it goes to REVIEW (`OPERATION_STALE`), because it may have been made without a trace of our reference.
 
-**Not seen yet:** a refund through the API of a saved-card charge in EUR or USD on a live merchant without receipts (page payments were refunded there from monobank's cabinet). If monobank refuses it, the refund is CANCELED with monobank's code and nothing is given back; refund it in the cabinet.
+**Not seen yet:** any EUR or USD payment through the plugin on a real merchant: a page payment, a saved-card charge, a refund, or settling one from the statement. All of it is tested against the SDK's fake only. The least certain is a refund through the API of a saved-card charge on a merchant without receipts (page payments were refunded there from monobank's cabinet). If monobank refuses a refund, the refund is CANCELED with monobank's code and nothing is given back; refund it in the cabinet.
 
 ### Receipt items from the invoice
 
