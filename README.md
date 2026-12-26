@@ -7,7 +7,8 @@
 A [Kill Bill](https://killbill.io) payment plugin for [monobank](https://monobank.ua) internet acquiring (Ukraine).
 
 > **Status: 0.1.9.** Every operation below is tested against a real Kill Bill with the SDK's fake
-> monobank, and live against monobank's test merchant.
+> monobank, and in hryvnia also live against monobank's test merchant. Payments in EUR and USD are tested against the
+> fake only: the test merchant refuses them, and none has gone through the plugin live yet.
 
 It maps Kill Bill's payment API onto monobank with **one Kill Bill transaction per real monobank operation**:
 
@@ -32,8 +33,9 @@ What it is built around:
 - **Hryvnia, and euro or dollars if you ask for them.** monobank takes hryvnia for a payment in EUR or USD, at its
   rate at that moment. With `currencies=UAH,EUR,USD` the plugin charges in them, keeps Kill Bill's books in the
   payment's own currency, and refunds the same share of the hryvnia the customer paid. Not for merchants with fiscal
-  receipts or split payments, and holds stay UAH only. Try a small refund of a saved-card payment on your own
-  merchant first: that one hasn't been seen live yet (design A5). Any other currency is refused (`CURRENCY_NOT_SUPPORTED`)
+  receipts or split payments, and holds stay UAH only. None of this has gone through the plugin
+  live yet, so before you offer them, try a small page payment, a saved-card payment and a refund of each on your own
+  merchant; the refund of the saved-card payment is the least certain (design A5). Any other currency is refused (`CURRENCY_NOT_SUPPORTED`)
   before calling monobank.
 - **Card data stays at monobank.** Customers enter cards on monobank's page; the plugin keeps only monobank's
   token, encrypted, and never returns or logs it.
@@ -105,7 +107,7 @@ org.killbill.billing.plugin.monobank.webhookUrl=https://example.com/webhooks/mon
 | `destination` | no | Default text on monobank's page and receipt. |
 | `language` | no | `uk` (default) or `en`. |
 | `checkoutValiditySeconds` | no | Lifetime of a hosted page. Default 3600. |
-| `currencies` | no | What the tenant charges in, separated by commas: `UAH`, `EUR`, `USD`. Default `UAH`. EUR and USD payments carry no receipt items. See the design, A5 "Converted charges". |
+| `currencies` | no | What the tenant charges in, separated by commas: `UAH`, `EUR`, `USD`. Default `UAH`. A wrong value (another currency, an empty entry as in `UAH,EUR,`) makes the whole configuration invalid and stops the tenant's payments, hryvnia included. EUR and USD payments carry no receipt items. See the design, A5 "Converted charges". |
 | `basketItemCode` | no | When set, every payment carries a one-item basket (`merchantPaymInfo.basketOrder`) with this product code, unless the caller passes its own. Merchants with fiscal receipts or split payments need a basket. |
 | `splitReceiverId` | no | The split receiver every basket item goes to (merchants with split payments). Implies a basket. |
 | `basketFromInvoice` | no | `true`: a payment of a Kill Bill invoice (auto-pay, Kill Bill's retries, `POST /invoices/{id}/payments`) without the caller's `basketOrder` gets one item named after what the invoice charges (the plan's catalogue `prettyName`, or an external charge's description), 1 × the amount. Default `false`; ignored without a basket. Set Ukrainian `prettyName`s on your plans first. The name is in the account's language when the tenant has catalogue translations (below). See the design, A5. |
