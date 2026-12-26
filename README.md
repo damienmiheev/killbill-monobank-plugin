@@ -6,7 +6,7 @@
 
 A [Kill Bill](https://killbill.io) payment plugin for [monobank](https://monobank.ua) internet acquiring (Ukraine).
 
-> **Status: 0.1.9.** Every operation below is tested against a real Kill Bill with the SDK's fake
+> **Status: 0.2.0.** Every operation below is tested against a real Kill Bill with the SDK's fake
 > monobank, and in hryvnia also live against monobank's test merchant. Payments in EUR and USD are tested against the
 > fake only: the test merchant refuses them, and none has gone through the plugin live yet.
 
@@ -56,8 +56,8 @@ A monobank acquiring merchant token. Card saving (tokenisation) must be switched
    (upgrading: the files of [`src/main/resources/migration`](src/main/resources/migration) you don't have yet, before
    the new version starts; 0.2.0 has one). The plugin never creates tables and refuses to start without them.
 2. Install the bundle from Maven Central
-   (`io.github.damienmiheev:killbill-monobank-plugin:0.1.9`):
-   `kpm install_java_plugin killbill-monobank --group-id=io.github.damienmiheev --artifact-id=killbill-monobank-plugin --version=0.1.9`,
+   (`io.github.damienmiheev:killbill-monobank-plugin:0.2.0`):
+   `kpm install_java_plugin killbill-monobank --group-id=io.github.damienmiheev --artifact-id=killbill-monobank-plugin --version=0.2.0`,
    or put the jar at `/var/lib/killbill/bundles/plugins/java/killbill-monobank/<version>/killbill-monobank-<version>.jar`.
    Bake it into your Kill Bill image (owned by Kill Bill's user): Kill Bill recreates its plugins directory on
    first boot, so a file copied into a container before its first start is lost.
