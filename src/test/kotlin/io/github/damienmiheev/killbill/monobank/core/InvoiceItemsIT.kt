@@ -34,7 +34,7 @@ class InvoiceItemsIT : ServiceHarness() {
     private fun renewal(
         account: UUID,
         amount: String,
-        name: String? = "Seqra Monitoring, 1 місяць",
+        name: String? = "Acme Monitoring, 1 місяць",
         currency: String = "UAH",
     ): UUID {
         val id = UUID.randomUUID()
@@ -80,11 +80,11 @@ class InvoiceItemsIT : ServiceHarness() {
         assertThat(row.state).isEqualTo(TxState.SUCCESS)
         val body = lastBody(MonobankPaths.WALLET_PAYMENT)
         val item = basketOf(body).single()
-        assertThat(item.path("name").asText()).isEqualTo("Seqra Monitoring, 1 місяць")
+        assertThat(item.path("name").asText()).isEqualTo("Acme Monitoring, 1 місяць")
         assertThat(item.path("qty").decimalValue()).isEqualByComparingTo("1")
         assertThat(item.path("sum").asLong()).isEqualTo(229000)
         assertThat(item.path("splitReceiverId").asText()).isEqualTo(SplitReceiver.DEFAULT.id)
-        assertThat(body.path("merchantPaymInfo").path("destination").asText()).isEqualTo("Seqra Monitoring, 1 місяць")
+        assertThat(body.path("merchantPaymInfo").path("destination").asText()).isEqualTo("Acme Monitoring, 1 місяць")
         assertThat(transactionProperties(row).associate { it.key to it.value }["amountStep"]).isEqualTo("229")
 
         // a part refund: the same item, quantity = amount ÷ price; an amount off the step never reaches monobank
@@ -98,7 +98,7 @@ class InvoiceItemsIT : ServiceHarness() {
         assertThat(awaitRow(part) { it.state.isFinal }.state).isEqualTo(TxState.SUCCESS)
         val refunded = json.readTree(fake.requests().last { it.path == MonobankPaths.INVOICE_CANCEL }.body)
         val back = refunded.path("items").single()
-        assertThat(back.path("name").asText()).isEqualTo("Seqra Monitoring, 1 місяць")
+        assertThat(back.path("name").asText()).isEqualTo("Acme Monitoring, 1 місяць")
         assertThat(back.path("qty").decimalValue()).isEqualByComparingTo("0.1")
         assertThat(back.path("sum").asLong()).isEqualTo(229000)
 
@@ -129,13 +129,13 @@ class InvoiceItemsIT : ServiceHarness() {
                 "2083.45",
                 "hosted" to "true",
                 "IPCD_INVOICE_ID" to "$invoice",
-                "destination" to "Оплата Seqra",
+                "destination" to "Оплата Acme",
             ),
         )
         val body = lastBody(MonobankPaths.INVOICE_CREATE)
-        assertThat(basketOf(body).single().path("name").asText()).isEqualTo("Seqra Monitoring, 1 місяць")
+        assertThat(basketOf(body).single().path("name").asText()).isEqualTo("Acme Monitoring, 1 місяць")
         assertThat(basketOf(body).single().path("sum").asLong()).isEqualTo(208345)
-        assertThat(body.path("merchantPaymInfo").path("destination").asText()).isEqualTo("Оплата Seqra")
+        assertThat(body.path("merchantPaymInfo").path("destination").asText()).isEqualTo("Оплата Acme")
 
         // another invoice: the first one's page is still open, and the plugin allows one open charge per invoice
         val second = renewal(account, "2083.45")

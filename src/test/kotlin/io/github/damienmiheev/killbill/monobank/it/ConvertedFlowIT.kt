@@ -27,7 +27,7 @@ class ConvertedFlowIT {
         stack = KillBillStack(fake = fake).start()
         tenant =
             stack.moneyTenant(
-                "org.killbill.billing.plugin.monobank.basketItemCode=seqra\n" +
+                "org.killbill.billing.plugin.monobank.basketItemCode=acme\n" +
                     "org.killbill.billing.plugin.monobank.currencies=UAH,EUR",
             )
     }

@@ -91,7 +91,8 @@ class TenantSettings private constructor(
             if (language !in LANGUAGES) errors += "language must be one of $LANGUAGES"
             val validity = validity(get("checkoutValiditySeconds"), errors)
             val currencies = currencies(get("currencies"), errors)
-            val itemIcons = itemIcons(props, errors)
+            val warnings = mutableListOf<String>()
+            val itemIcons = itemIcons(props, warnings)
 
             if (errors.isNotEmpty() || token == null || webhookUrl == null) return ParseResult.Invalid(errors)
             val itemCode = get("basketItemCode") ?: get("splitReceiverId")?.let { DEFAULT_ITEM_CODE }
@@ -109,6 +110,7 @@ class TenantSettings private constructor(
                     currencies = currencies,
                     itemIcons = itemIcons,
                 ),
+                warnings,
             )
         }
 
@@ -118,22 +120,25 @@ class TenantSettings private constructor(
             return uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrEmpty()
         }
 
-        /** `itemIcon.<plan or product name>=<https link>`, one key per name; an empty value is no image. */
+        /**
+         * `itemIcon.<plan or product name>=<https link>`, one key per name; an empty value is no image. A bad one is
+         * left out with a warning: a picture must never stop a tenant's payments.
+         */
         private fun itemIcons(
             props: Properties,
-            errors: MutableList<String>,
+            warnings: MutableList<String>,
         ): Map<String, String> {
             val prefix = PREFIX + ITEM_ICON
-            val icons =
-                props
-                    .stringPropertyNames()
-                    .filter { it.startsWith(prefix) }
-                    .sorted()
-                    .associate { it.removePrefix(prefix).trim() to props.getProperty(it).trim() }
-                    .filterValues { it.isNotEmpty() }
-            icons.forEach { (name, link) ->
-                if (name.isEmpty()) errors += "itemIcon needs a plan or product name: itemIcon.<name>"
-                if (!isHttpsLink(link)) errors += "itemIcon.$name must be an absolute https URL"
+            val icons = mutableMapOf<String, String>()
+            for (key in props.stringPropertyNames().filter { it.startsWith(prefix) }) {
+                val name = key.removePrefix(prefix).trim()
+                val link = props.getProperty(key).trim()
+                when {
+                    link.isEmpty() -> Unit
+                    name.isEmpty() -> warnings += "itemIcon needs a plan or product name (itemIcon.<name>); left out"
+                    !isHttpsLink(link) -> warnings += "itemIcon.$name is not an absolute https URL; left out"
+                    else -> icons[name] = link
+                }
             }
             return icons
         }
@@ -220,6 +225,8 @@ class TenantSettings private constructor(
     sealed interface ParseResult {
         data class Valid(
             val settings: TenantSettings,
+            /** What was left out of the settings, without the values. */
+            val warnings: List<String> = emptyList(),
         ) : ParseResult
 
         data class Invalid(

@@ -34,7 +34,7 @@ abstract class ConvertedIT(
             .start()
 
     // the tenant sends baskets for its hryvnia charges
-    override val basketConfig = "org.killbill.billing.plugin.monobank.basketItemCode=seqra"
+    override val basketConfig = "org.killbill.billing.plugin.monobank.basketItemCode=acme"
     override val extraTenantConfig = "org.killbill.billing.plugin.monobank.currencies=UAH,EUR,USD"
 
     private fun euro(

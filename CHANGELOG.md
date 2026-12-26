@@ -13,6 +13,7 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Upload a `uk` translation first** if a tenant with `basketFromInvoice=true` has only `CATALOG_TRANSLATION_en` (or `_en_US`) uploaded and a Ukrainian catalogue: like its Kill Bill invoices, the page text and receipt items of its `uk` accounts would otherwise turn English, because a name missing from the account's language is taken from Kill Bill's default locale (`en_US`).
 - **Schema:** apply `migration/V202612250000__converted_amount.sql` (one new nullable column) before starting this version; it refuses to start without it. Set `currencies` only once every Kill Bill node runs 0.2.0: an older node holds a paid EUR or USD charge for review and refunds its cents as kopiykas. Going back to 0.1.x is safe only while no EUR or USD payment was taken: 0.1.x would refund the payment's cents as kopiykas.
 - A refund of a EUR or USD payment (possible before only for payments older than the UAH-only rule) sends hryvnia, not the payment's own minor units.
 

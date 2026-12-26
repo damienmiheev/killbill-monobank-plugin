@@ -329,9 +329,15 @@ class TenantSettingsTest {
             "data:image/png;base64,AA",
             "x y",
         )) {
-            assertThat(errors(*base, "${prefix}itemIcon.monitoring=$wrong"))
-                .containsExactly("itemIcon.monitoring must be an absolute https URL")
+            // a picture never stops payments: the bad one is left out, the rest of the settings stay
+            assertThat(
+                valid(
+                    *base,
+                    "${prefix}itemIcon.monitoring=$wrong",
+                    "${prefix}itemIcon.audit=https://example.com/b.png",
+                ).itemIcons,
+            ).describedAs(wrong).isEqualTo(mapOf("audit" to "https://example.com/b.png"))
         }
-        assertThat(errors(*base, "${prefix}itemIcon.=https://example.com/a.png").single()).contains("needs a plan")
+        assertThat(valid(*base, "${prefix}itemIcon.=https://example.com/a.png").itemIcons).isEmpty()
     }
 }

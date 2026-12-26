@@ -161,11 +161,11 @@ class InvoiceItemsFlowIT {
         subscribe(account, "pretty-month")
         val pretty = awaitWallet(229000, 1).single()
         val item = pretty.path("basketOrder").single()
-        assertThat(item.path("name").asText()).isEqualTo("Seqra Monitoring, 1 місяць")
+        assertThat(item.path("name").asText()).isEqualTo("Acme Monitoring, 1 місяць")
         assertThat(item.path("qty").decimalValue()).isEqualByComparingTo("1")
         assertThat(item.path("sum").asLong()).isEqualTo(229000)
         assertThat(item.path("splitReceiverId").asText()).isEqualTo(SplitReceiver.DEFAULT.id)
-        assertThat(pretty.path("destination").asText()).isEqualTo("Seqra Monitoring, 1 місяць")
+        assertThat(pretty.path("destination").asText()).isEqualTo("Acme Monitoring, 1 місяць")
 
         subscribe(customerWithCard(), "plain-month")
         assertThat(
@@ -215,7 +215,8 @@ class InvoiceItemsFlowIT {
                         "accountId" to account,
                         "amount" to "990.00",
                         "currency" to "UAH",
-                        "description" to "Seqra Audit, 1 домен",
+                        "description" to "Acme Audit, 1 домен",
+                        "productName" to "monitoring",
                     ),
                 ),
             )
@@ -251,7 +252,8 @@ class InvoiceItemsFlowIT {
         assertThat(paid.status).describedAs(paid.body).isIn(201, 402)
         val page = json.readTree(fake.requests().last { it.path == MonobankPaths.INVOICE_CREATE }.body)
         val item = page.path("merchantPaymInfo").path("basketOrder").single()
-        assertThat(item.path("name").asText()).isEqualTo("Seqra Audit, 1 домен")
+        assertThat(item.path("name").asText()).isEqualTo("Acme Audit, 1 домен")
+        assertThat(item.path("icon").asText()).isEqualTo(ICON)
         assertThat(item.path("qty").decimalValue()).isEqualByComparingTo("1")
         assertThat(item.path("sum").asLong()).isEqualTo(99000)
         val paymentId =
@@ -373,7 +375,7 @@ class InvoiceItemsFlowIT {
                 <priceList><priceListCase><toPriceList>DEFAULT</toPriceList></priceListCase></priceList>
               </rules>
               <plans>
-                ${plan("pretty-month", "Seqra Monitoring, 1 місяць", "2290.00")}
+                ${plan("pretty-month", "Acme Monitoring, 1 місяць", "2290.00")}
                 ${plan("plain-month", null, "49.00")}
                 ${plan("retry-month", "Retry plan", "990.00")}
                 ${plan("local-month", "Моніторинг, 1 місяць", "770.00")}

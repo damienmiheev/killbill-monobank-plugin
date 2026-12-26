@@ -15,7 +15,7 @@ import org.junit.jupiter.api.TestInstance
 import java.time.Duration
 
 /**
- * Kill Bill in test mode (`KB_org_killbill_server_test_mode=true`, as seqra-billing's test stack runs it) with a 2 s
+ * Kill Bill in test mode (`KB_org_killbill_server_test_mode=true`, as a test stack runs it) with a 2 s
  * reconcile interval, and a row held for review on a real Kill Bill.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)

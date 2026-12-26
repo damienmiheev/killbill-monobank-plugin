@@ -6,6 +6,8 @@ package io.github.damienmiheev.killbill.monobank.core
 
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
+import java.io.ByteArrayOutputStream
+import java.io.PrintStream
 import java.util.UUID
 
 /** The order of Kill Bill 0.24.22's own invoices: the account's locale, its language, the default locale, the name. */
@@ -13,6 +15,7 @@ class CatalogNamesTest {
     private val values = mutableMapOf<String, String>()
     private val read = mutableListOf<String>()
     private var failing = false
+    private var accountReads = 0
 
     private fun translate(
         locale: String?,
@@ -29,7 +32,10 @@ class CatalogNamesTest {
                 override fun accountLocale(
                     tenantId: UUID,
                     accountId: UUID,
-                ) = locale
+                ): String? {
+                    accountReads++
+                    return locale
+                }
 
                 override fun tenantValue(
                     tenantId: UUID,
@@ -101,5 +107,58 @@ class CatalogNamesTest {
         assertThat(read).containsExactly("en")
         assertThat(listOf("B", "C").map(names)).containsExactly("B", "C")
         assertThat(read).containsExactly("en", "en_US", "en")
+    }
+
+    /** What [block] logs (slf4j-simple writes to System.err). */
+    private fun logOf(block: () -> Unit): String {
+        val before = System.err
+        val written = ByteArrayOutputStream()
+        System.setErr(PrintStream(written, true, Charsets.UTF_8))
+        try {
+            block()
+        } finally {
+            System.setErr(before)
+        }
+        return written.toString(Charsets.UTF_8)
+    }
+
+    @Test
+    fun `a failed read is not tried again for the charge's other names and is logged once`() {
+        failing = true
+        val names = translator("en_GB")
+        val log = logOf { assertThat(listOf("A", "B", "C").map(names)).containsExactly("A", "B", "C") }
+        assertThat(accountReads).isEqualTo(1)
+        assertThat(read).containsExactly("en_GB")
+        assertThat(log.split("the database is down")).hasSize(2)
+    }
+
+    @Test
+    fun `names found before a failed read stay translated`() {
+        text("uk", "A=Українською")
+        val names = translator("uk")
+        assertThat(names("A")).isEqualTo("Українською")
+        failing = true
+        assertThat(listOf("B", "A", "C").map(names)).containsExactly("B", "Українською", "C")
+        assertThat(read).containsExactly("uk", "en_US")
+    }
+
+    @Test
+    fun `a locale Kill Bill doesn't take is one log line without a stack trace`() {
+        text("en", "A=English A")
+        val names = translator("en-US")
+        val log = logOf { assertThat(listOf("A", "B").map(names)).containsExactly("A", "B") }
+        assertThat(accountReads).isEqualTo(1)
+        assertThat(read).isEmpty()
+        assertThat(log.trim().lines()).hasSize(1)
+        assertThat(log).contains("en-US")
+    }
+
+    @Test
+    fun `a text that isn't properties is read once and is one log line`() {
+        text("de", "A=\\uZZZZ")
+        val names = translator("de")
+        val log = logOf { assertThat(listOf("A", "B").map(names)).containsExactly("A", "B") }
+        assertThat(read).containsExactly("de")
+        assertThat(log.trim().lines()).hasSize(1)
     }
 }

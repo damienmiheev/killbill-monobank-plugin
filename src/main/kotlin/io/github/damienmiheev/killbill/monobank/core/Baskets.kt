@@ -16,7 +16,7 @@ import java.math.BigDecimal
  * `merchantPaymInfo.basketOrder`: what monobank prints on its fiscal receipt and how split payments are divided.
  * The caller may pass its own basket as JSON (property `basketOrder`); otherwise, when the tenant sets
  * `basketItemCode` or `splitReceiverId`, the plugin sends one item: built from the Kill Bill invoice the payment pays
- * (`basketFromInvoice`, [fromInvoice]: "Seqra Monitoring" × 1 at the amount), or priced at one currency unit with
+ * (`basketFromInvoice`, [fromInvoice]: "Acme Monitoring" × 1 at the amount), or priced at one currency unit with
  * the amount as its quantity (22.90 × 1.00, [single]).
  *
  * monobank lets a partial capture or refund change only the quantities of the charge's own items (an item with
@@ -58,17 +58,18 @@ object Baskets {
 
     /**
      * Parses the caller's basket: a JSON array of `{name, qty, sum, code}` with optional `splitReceiverId`, `unit`,
-     * `tax` (array of ids), `uktzed` and `icon` (an https link to the image). The item totals (`sum × qty`) must add
-     * up to the amount.
+     * `tax` (array of ids), `uktzed` and, for a charge ([withIcon]), `icon` (an https link to the image; anything else
+     * is left out). The item totals (`sum × qty`) must add up to the amount.
      */
     fun fromProperty(
         json: String?,
         amountMinor: Long,
+        withIcon: Boolean = true,
     ): List<BasketItem>? {
         if (json == null) return null
         val nodes = runCatching { JSON.readTree(json) }.getOrNull()
         require(nodes != null && nodes.isArray && nodes.size() > 0) { "basketOrder must be a non-empty JSON array" }
-        val items = nodes.map(::item)
+        val items = nodes.map { item(it, withIcon) }
         val total = items.fold(BigDecimal.ZERO) { acc, item -> acc + item.qty * BigDecimal.valueOf(item.sum) }
         require(total.compareTo(BigDecimal.valueOf(amountMinor)) == 0) {
             "basketOrder adds up to ${total.toPlainString()}, not $amountMinor"
@@ -134,7 +135,7 @@ object Baskets {
         amountMinor: Long,
     ): List<BasketItem>? {
         val stored = stored(chargeBasket)
-        val given = fromProperty(json, amountMinor)
+        val given = fromProperty(json, amountMinor, withIcon = false)
         if (given != null) {
             require(stored != null) { "the payment was charged without receipt items, so basketOrder cannot be used" }
             given.forEach { item ->
@@ -207,7 +208,7 @@ object Baskets {
                 node.path("invoice").asBoolean() -> Kind.INVOICE
                 else -> Kind.CALLER
             }
-        return Stored(kind, node.path("items").map(::item))
+        return Stored(kind, node.path("items").map { item(it, withIcon = false) })
     }
 
     /** What monobank matches a capture's or refund's item on. */
@@ -227,7 +228,10 @@ object Baskets {
             .unit(item.unit)
             .build()
 
-    private fun item(node: JsonNode): BasketItem {
+    private fun item(
+        node: JsonNode,
+        withIcon: Boolean,
+    ): BasketItem {
         val name = node.path("name").asText("")
         val code = node.path("code").asText("")
         val sum = node.path("sum").takeIf { it.isIntegralNumber && it.canConvertToLong() }?.asLong() ?: -1
@@ -240,10 +244,7 @@ object Baskets {
         node.path("unit").takeIf { it.isTextual }?.let { builder.unit(it.asText()) }
         node.path("uktzed").takeIf { it.isTextual }?.let { builder.uktzed(it.asText()) }
         node.path("tax").takeIf { it.isArray }?.let { taxes -> builder.tax(taxes.map { it.asInt() }) }
-        node.path("icon").takeIf { it.isTextual }?.asText()?.let { icon ->
-            require(TenantSettings.isHttpsLink(icon)) { "a basketOrder item's icon must be an absolute https URL" }
-            builder.icon(icon)
-        }
+        if (withIcon) builder.icon(ItemIcons.ofCaller(node.path("icon")))
         return builder.build()
     }
 }

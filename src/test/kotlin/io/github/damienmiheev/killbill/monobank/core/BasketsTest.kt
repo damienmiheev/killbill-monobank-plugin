@@ -168,12 +168,12 @@ class BasketsTest {
 
     @Test
     fun `rows stored by 0_1_4 work as before`() {
-        // the exact JSON 0.1.4 wrote: the default item, and seqra-be's own item
+        // the exact JSON 0.1.4 wrote: the default item, and a caller's own item
         val defaultRow =
             """{"default":true,"items":[{"name":"Payment","qty":2290.00,"sum":100,"code":"payment",""" +
                 """"splitReceiverId":"r"}]}"""
         val ownRow =
-            """{"default":false,"items":[{"name":"Seqra Monitoring, 1 місяць","qty":1,"sum":229000,"code":"c",""" +
+            """{"default":false,"items":[{"name":"Acme Monitoring, 1 місяць","qty":1,"sum":229000,"code":"c",""" +
                 """"splitReceiverId":"r"}]}"""
         assertThat(Baskets.forOperation(null, defaultRow, 150)!!.single().qty).isEqualByComparingTo("1.50")
         assertThat(Baskets.amountStep(defaultRow)).isEqualTo(1)
@@ -196,13 +196,23 @@ class BasketsTest {
         fun basket(icon: String) = """[{"name":"A","qty":1,"sum":1000,"code":"a","icon":"$icon"}]"""
         val items = Baskets.fromProperty(basket("https://example.com/a.png"), 1000)
         assertThat(items!!.single().icon).isEqualTo("https://example.com/a.png")
-        assertThatThrownBy { Baskets.fromProperty(basket("http://example.com/a.png"), 1000) }
-            .hasMessageContaining("https")
 
         val row = Baskets.toJson(items, Baskets.Kind.CALLER)
         assertThat(row).doesNotContain("icon")
         assertThat(Baskets.forOperation(null, row, 1000)!!.single().icon).isNull()
-        // the same item matches with or without its image
-        assertThat(Baskets.forOperation(basket("https://example.com/b.png"), row, 1000)).hasSize(1)
+        // the same item matches whatever its image, which a capture or refund never carries
+        for (icon in listOf("https://example.com/b.png", "http://example.com/a.png", "")) {
+            assertThat(Baskets.forOperation(basket(icon), row, 1000)!!.single().icon).isNull()
+        }
+    }
+
+    @Test
+    fun `a caller's image that is no https link is left out, never refused`() {
+        for (icon in listOf("\"\"", "\"http://example.com/a.png\"", "\"a b\"", "7", "null")) {
+            val json = """[{"name":"A","qty":1,"sum":1000,"code":"a","icon":$icon}]"""
+            val item = Baskets.fromProperty(json, 1000)!!.single()
+            assertThat(item.icon).describedAs(icon).isNull()
+            assertThat(item.name).isEqualTo("A")
+        }
     }
 }

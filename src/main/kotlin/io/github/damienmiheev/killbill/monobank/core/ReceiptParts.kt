@@ -4,7 +4,10 @@
  */
 package io.github.damienmiheev.killbill.monobank.core
 
+import com.fasterxml.jackson.databind.JsonNode
+import io.github.damienmiheev.killbill.monobank.config.TenantSettings
 import io.github.damienmiheev.monobank.acquiring.common.BasketItem
+import org.slf4j.LoggerFactory
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -36,6 +39,19 @@ object ItemNames {
             ?.replace(SPACES, " ")
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
+}
+
+/** The image of a caller's item. */
+object ItemIcons {
+    private val LOG = LoggerFactory.getLogger(ItemIcons::class.java)
+
+    /** An absolute https link, or null: a picture never refuses a payment. The link itself is not logged. */
+    fun ofCaller(node: JsonNode): String? {
+        if (node.isMissingNode || node.isNull) return null
+        val link = node.takeIf { it.isTextual }?.asText()?.takeIf(TenantSettings::isHttpsLink)
+        if (link == null) LOG.warn("A basketOrder item's icon is not an absolute https URL and is left out")
+        return link
+    }
 }
 
 /** Receipt item quantities: monobank changes only an item's quantity on a capture or refund. */

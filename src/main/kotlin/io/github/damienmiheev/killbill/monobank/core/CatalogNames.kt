@@ -60,47 +60,72 @@ class CatalogNames(
     private val defaultLocale: String,
 ) {
     /**
-     * Translates one charge's names for the account. Reads only when first used, each text at most once. Never
-     * throws: a name that can't be translated stays as it is.
+     * Translates one charge's names for the account. Reads only when first used, the locale and each text at most
+     * once. Never throws: after a first failure (logged once) nothing more is read, and a name that can't be
+     * translated stays as it is.
      */
     fun translator(
         tenantId: UUID,
         accountId: UUID,
-    ): (String) -> String {
-        val own by lazy { source.accountLocale(tenantId, accountId)?.ifEmpty { null }?.let(::toLocale) }
-        val ownBundle by lazy { own?.let { bundle(tenantId, accountId, it) } }
-        val defaultBundle by lazy { bundle(tenantId, accountId, toLocale(defaultLocale)) }
-        return { name ->
-            try {
-                when {
-                    // Kill Bill would take the server's locale here; the plugin keeps the catalogue's name
-                    own == null -> name
+    ): (String) -> String = Translator(tenantId, accountId)::translate
 
-                    else -> ownBundle.text(name) ?: defaultBundle.text(name) ?: name
-                }
+    private inner class Translator(
+        private val tenantId: UUID,
+        private val accountId: UUID,
+    ) {
+        private var failed = false
+
+        // none of these throws, so each runs once
+        private val own by lazy { attempt { accountLocale() } }
+        private val ownBundle by lazy { attempt { own?.let(::bundle) } }
+        private val defaultBundle by lazy { attempt { bundle(toLocale(defaultLocale)) } }
+
+        fun translate(name: String): String =
+            // without a locale Kill Bill would take the server's; the plugin keeps the catalogue's name
+            if (own == null) name else ownBundle.text(name) ?: defaultBundle.text(name) ?: name
+
+        private fun <T> attempt(read: () -> T?): T? {
+            if (failed) return null
+            return try {
+                read()
+            } catch (e: BadTranslationException) {
+                failed = true
+                LOG.warn("Account {}: catalogue names stay untranslated: {}", accountId, e.message)
+                null
             } catch (
                 @Suppress("TooGenericExceptionCaught") e: Exception,
             ) {
-                // a locale Kill Bill doesn't take, a text that isn't properties, a failed read
-                LOG.warn("Account {}: a catalogue name could not be translated and stays as it is", accountId, e)
-                name
+                failed = true
+                LOG.warn("Account {}: catalogue names stay untranslated: Kill Bill's read failed", accountId, e)
+                null
             }
+        }
+
+        private fun accountLocale(): Locale? =
+            source.accountLocale(tenantId, accountId)?.ifEmpty { null }?.let(::toLocale)
+
+        private fun bundle(locale: Locale): ResourceBundle? {
+            val language = locale.language
+            val keys = listOfNotNull(locale.country.ifEmpty { null }?.let { "${language}_$it" }, language)
+            for (key in keys.map { KEY_PREFIX + it }) {
+                val text = source.tenantValue(tenantId, accountId, key) ?: continue
+                return try {
+                    PropertyResourceBundle(StringReader(text))
+                } catch (e: IllegalArgumentException) {
+                    throw BadTranslationException("$key is not valid Java properties text", e)
+                }
+            }
+            return null
         }
     }
 
-    private fun ResourceBundle?.text(name: String): String? = this?.takeIf { it.containsKey(name) }?.getString(name)
+    /** Wrong data, not a failed read: said in one log line, without the stack. */
+    private class BadTranslationException(
+        message: String,
+        cause: Throwable? = null,
+    ) : RuntimeException(message, cause)
 
-    private fun bundle(
-        tenantId: UUID,
-        accountId: UUID,
-        locale: Locale,
-    ): ResourceBundle? {
-        val language = locale.language
-        val keys = listOfNotNull(locale.country.ifEmpty { null }?.let { "${language}_$it" }, language)
-        return keys
-            .firstNotNullOfOrNull { source.tenantValue(tenantId, accountId, KEY_PREFIX + it) }
-            ?.let { PropertyResourceBundle(StringReader(it)) }
-    }
+    private fun ResourceBundle?.text(name: String): String? = this?.takeIf { it.containsKey(name) }?.getString(name)
 
     companion object {
         const val KEY_PREFIX = "CATALOG_TRANSLATION_"
@@ -115,7 +140,9 @@ class CatalogNames(
         /** The locales Kill Bill takes: `en`, `en_US`, `en_US_x`, `en__x`; the variant names no tenant value. */
         private fun toLocale(value: String): Locale {
             val match = LOCALE.matchEntire(value)
-            require(match != null && !value.endsWith("_")) { "not a Kill Bill locale" }
+            if (match == null || value.endsWith("_")) {
+                throw BadTranslationException("Kill Bill doesn't take the locale '${logSafe(value)}'")
+            }
             return Locale(match.groupValues[1], match.groupValues[2])
         }
     }
