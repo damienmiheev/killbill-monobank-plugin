@@ -5,6 +5,8 @@ and the project uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
 ### Added
 
 - Payments in EUR and USD: tenant setting `currencies` (default `UAH`, so nothing changes until a tenant sets it). monobank takes hryvnia for them at its rate at that moment; Kill Bill's payment, and every refund, stay in the payment's own currency, and a refund gives back the same share of the hryvnia the customer paid (parts add up to it exactly). They carry no receipt items, so merchants with fiscal receipts or split payments can't use them. Holds stay UAH only. The hryvnia amounts are kept and shown (`convertedAmount`). A refund whose hryvnia amount monobank can't tell is canceled with nothing sent (`REFUND_AMOUNT_UNKNOWN`). Tested against the SDK's fake monobank only: no EUR or USD payment has gone through the plugin live yet, so try a small payment and refund of each kind on your own merchant first. Design A5, "Converted charges".
@@ -116,7 +118,8 @@ failed at signing and at the Central Portal's validation.)
   the payment control plugins so invoices are paid, the cancel and public-key routes, and a reconcile job.
 - Encrypted card tokens bound to their payment method, removal at monobank on delete.
 
-[Unreleased]: https://github.com/damienmiheev/killbill-monobank-plugin/compare/v0.1.9...HEAD
+[Unreleased]: https://github.com/damienmiheev/killbill-monobank-plugin/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/damienmiheev/killbill-monobank-plugin/releases/tag/v0.2.0
 [0.1.9]: https://github.com/damienmiheev/killbill-monobank-plugin/releases/tag/v0.1.9
 [0.1.8]: https://github.com/damienmiheev/killbill-monobank-plugin/releases/tag/v0.1.8
 [0.1.7]: https://github.com/damienmiheev/killbill-monobank-plugin/releases/tag/v0.1.7
